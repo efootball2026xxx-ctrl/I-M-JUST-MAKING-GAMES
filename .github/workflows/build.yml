@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-ps3:
     runs-on: ubuntu-24.04
@@ -20,9 +23,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
-          key: ps3dev-ubuntu24-deadblock-v2
+          key: ps3dev-linux-x64-release-v1
           restore-keys: |
-            ps3dev-ubuntu24-
+            ps3dev-linux-x64-release-
 
       - name: Install host build dependencies
         run: |
@@ -33,35 +36,67 @@ jobs:
             make patch pkg-config python-is-python3 python3 python3-dev \
             subversion tar texinfo wget xz-utils zlib1g-dev bzip2
 
-      - name: Build PS3DEV SDK if cache is cold
+      - name: Install official PS3DEV SDK release if cache is cold
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo mkdir -p "$PS3DEV"
-          sudo chown -R "$USER:$USER" "$PS3DEV"
-          if [ ! -x "$PS3DEV/ppu/bin/powerpc64-ps3-elf-gcc" ]; then
-            git clone --depth 1 https://github.com/ps3dev/ps3dev.git "$RUNNER_TEMP/ps3dev"
-            export PSL1GHT="$PS3DEV"
-            export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
-            export PS3DEV_BUILD_DIR="$RUNNER_TEMP/ps3dev-build"
-            "$RUNNER_TEMP/ps3dev/build-all.sh"
-          fi
-          test -x "$PS3DEV/ppu/bin/powerpc64-ps3-elf-gcc"
-          if [ -f "$PS3DEV/psl1ght/ppu_rules" ]; then
-            test -f "$PS3DEV/psl1ght/ppu_rules"
+          set -euo pipefail
+
+          if [ -x "$PS3DEV/ppu/bin/powerpc64-ps3-elf-gcc" ] && \
+             { [ -f "$PSL1GHT/ppu_rules" ] || [ -f "$PSL1GHT/psl1ght/ppu_rules" ]; }; then
+            echo "Using cached PS3DEV SDK"
           else
-            test -f "$PS3DEV/ppu_rules"
+            rm -rf "$PS3DEV" "$RUNNER_TEMP/ps3dev-release"
+            mkdir -p "$RUNNER_TEMP/ps3dev-release"
+
+            asset_url="$(gh api repos/ps3dev/ps3toolchain/releases \
+              --jq 'map(select(.prerelease and (.draft | not)))
+                    | sort_by(.published_at)
+                    | reverse
+                    | .[0].assets[]
+                    | select(.name == "ps3dev-linux-X64.tar.gz")
+                    | .browser_download_url')"
+
+            test -n "$asset_url"
+            echo "Downloading $asset_url"
+            curl --fail --location --retry 3 "$asset_url" \
+              | tar -xzf - -C "$RUNNER_TEMP/ps3dev-release"
+
+            sdk_root="$(find "$RUNNER_TEMP/ps3dev-release" -type f \
+              -path '*/ppu/bin/powerpc64-ps3-elf-gcc' -printf '%h\n' \
+              | sed 's#/ppu/bin$##' | head -n 1)"
+            test -n "$sdk_root"
+
+            sudo mkdir -p "$PS3DEV"
+            sudo cp -a "$sdk_root"/. "$PS3DEV"/
+            sudo chown -R "$USER:$USER" "$PS3DEV"
           fi
+
+          printf '%s\n' \
+            "$PS3DEV/bin" \
+            "$PS3DEV/ppu/bin" \
+            "$PS3DEV/spu/bin" \
+            "$PSL1GHT/bin" \
+            "$PSL1GHT/ppu/bin" \
+            "$PSL1GHT/spu/bin" \
+            >> "$GITHUB_PATH"
+
+          test -x "$PS3DEV/ppu/bin/powerpc64-ps3-elf-gcc"
+          test -x "$PS3DEV/ppu/bin/ppu-gcc"
+          test -f "$PSL1GHT/ppu_rules" || test -f "$PSL1GHT/psl1ght/ppu_rules"
+          powerpc64-ps3-elf-gcc --version
 
       - name: Build SELF and PKG
         run: |
-          if [ -f "$PS3DEV/psl1ght/ppu_rules" ]; then
-            export PSL1GHT="$PS3DEV/psl1ght"
-          else
-            export PSL1GHT="$PS3DEV"
-          fi
-          export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
+          set -euo pipefail
+          export PS3DEV="$PS3DEV"
+          export PSL1GHT="$PSL1GHT"
           make clean || true
           make
           make pkg
+
+      - name: Verify package output
+        run: test -s deadblock.pkg
 
       - name: Upload PS3 package
         uses: actions/upload-artifact@v4

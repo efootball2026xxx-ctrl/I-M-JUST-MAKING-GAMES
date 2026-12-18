@@ -2,18 +2,70 @@ name: Build PS3 Game
 
 on: [push, workflow_dispatch]
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    container:
-      image: ps3dev/ps3dev:latest
+env:
+  PS3DEV: /usr/local/ps3dev
+  PSL1GHT: /usr/local/ps3dev
 
+jobs:
+  setup-toolchain:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Prepare PS3DEV folder
+        run: |
+          sudo mkdir -p /usr/local/ps3dev
+          sudo chown -R $USER:$USER /usr/local/ps3dev
+
+      - name: Restore cached PS3 toolchain
+        id: cache-ps3dev
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/ps3dev
+          key: ps3dev-toolchain-ubuntu22-v1
+
+      - name: Build PS3 toolchain (first run only)
+        if: steps.cache-ps3dev.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake bison flex texinfo \
+            libncurses5-dev gcc-9 g++-9 make wget libelf-dev libgmp-dev \
+            libmpfr-dev libmpc-dev zlib1g-dev libssl-dev python3 \
+            python-is-python3 git pkg-config patch bzip2 xz-utils libtool
+
+          mkdir -p /tmp/gcc9
+          ln -sf /usr/bin/gcc-9 /tmp/gcc9/gcc
+          ln -sf /usr/bin/g++-9 /tmp/gcc9/g++
+          export PATH="/tmp/gcc9:$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
+
+          git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
+          cd /tmp/ps3toolchain
+          ./toolchain.sh
+
+  build-game:
+    needs: setup-toolchain
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Prepare PS3DEV folder
+        run: |
+          sudo mkdir -p /usr/local/ps3dev
+          sudo chown -R $USER:$USER /usr/local/ps3dev
+
+      - name: Restore cached PS3 toolchain
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/ps3dev
+          key: ps3dev-toolchain-ubuntu22-v1
+
+      - name: Install runtime tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3 python-is-python3 make
+
       - name: Build PS3 PKG
         run: |
+          export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
           make clean || true
           make
           make pkg

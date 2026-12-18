@@ -1,5 +1,5 @@
 
-TARGET      := level devil
+TARGET      := level_devil
 BUILD       := build
 SOURCES     := source
 INCLUDES    := include

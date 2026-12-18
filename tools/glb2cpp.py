@@ -360,8 +360,8 @@ def load_glb(path):
         for ch in node.get("children", []):
             visit(ch, m)
 
-        for root in root_nodes:
-        visit(root, ident)
+            for root in root_nodes:
+                visit(root, ident)
 
     # Change these three numbers to choose the body color.
     # Format: (red, green, blue), each from 0 to 255.

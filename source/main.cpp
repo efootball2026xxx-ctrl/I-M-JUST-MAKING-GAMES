@@ -15,7 +15,7 @@
 // ===================== GAME LOGIC =====================
 static const int   MAP_W = 32;
 static const int   MAP_H = 18;
-static const float TILE  = 32.0f;    // world units
+static const float TILE  = 32.0f;
 static const float DT    = 1.0f / 60.0f;
 
 enum Tile : unsigned char {
@@ -64,26 +64,21 @@ static void respawn(Game &g) {
 static void loadLevel(Game &g) {
     memset(g.map, 0, sizeof(g.map));
 
-    // Solid floor
     for (int x = 0; x < MAP_W; x++)
         g.map[MAP_H - 1][x] = T_SOLID;
 
-    // Platforms
     g.map[14][8]  = T_SOLID;
     g.map[14][9]  = T_SOLID;
     g.map[14][10] = T_SOLID;
     g.map[12][16] = T_SOLID;
     g.map[12][17] = T_SOLID;
 
-    // Fake floor (disappears when player gets near)
     g.map[16][12] = T_FAKE;
     g.map[16][13] = T_FAKE;
 
-    // Spikes (pop up when player passes trigger)
     g.map[16][14] = T_SPIKE_OFF;
     g.map[16][15] = T_SPIKE_OFF;
 
-    // Goal
     g.map[13][29] = T_GOAL;
 
     respawn(g);
@@ -209,11 +204,10 @@ static void sysutil_cb(u64 status, u64 param, void *userdata) {
     if (status == SYSUTIL_EXIT_GAME) running = 0;
 }
 
-static void init_gcm(void) {
-    gcmInit(1, 0x100000, 0x100000);
-
+static void init_rsx(void) {
+    // ✅ Correct PSL1GHT initialization
     void *host = memalign(1024 * 1024, 1024 * 1024);
-    rsxInit(&gcm_ctx, 0x10000, 0x10000, host);
+    gcm_ctx = rsxInit(&gcm_ctx, 0x10000, 0x10000, host);
 
     gcmSetFlipHandler(flip_handler);
     gcmSetVBlankHandler(vblank_handler);
@@ -247,14 +241,11 @@ static void render(const Game &g) {
     u32 *dst = fb[cur_fb];
     const int total = FB_W * FB_H;
 
-    // Background
     for (int i = 0; i < total; i++) dst[i] = 0xFF101820;
 
-    // 32 tiles * 40 px = 1280, 18 tiles * 40 px = 720  → fills screen exactly
     const float S  = 40.0f;
-    const float WS = S / TILE;   // 1.25
+    const float WS = S / TILE;
 
-    // Tiles
     for (int ty = 0; ty < MAP_H; ty++) {
         for (int tx = 0; tx < MAP_W; tx++) {
             Tile t = g.map[ty][tx];
@@ -274,7 +265,6 @@ static void render(const Game &g) {
         }
     }
 
-    // Player (24x24 world units → scaled by WS)
     int px = (int)(g.px * WS);
     int py = (int)(g.py * WS);
     int pw = (int)(24.0f * WS);
@@ -297,17 +287,17 @@ static void read_pad(Input &in) {
     memset(&pd, 0, sizeof(pd));
     ioPadGetData(0, &pd);
 
-    u32 b = pd.BTN;
-    in.left  = (b & PAD_BTN_LEFT)  != 0;
-    in.right = (b & PAD_BTN_RIGHT) != 0;
-    in.jump  = (b & (PAD_BTN_CROSS | PAD_BTN_UP)) != 0;
+    // ✅ Correct PSL1GHT button handling
+    in.left  = (pd.BTN_LEFT  != 0);
+    in.right = (pd.BTN_RIGHT != 0);
+    in.jump  = (pd.BTN_CROSS != 0) || (pd.BTN_UP != 0);
 }
 
 // ===================== MAIN =====================
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
 
-    init_gcm();
+    init_rsx();
     ioPadInit(7);
     sysUtilRegisterCallback(0, sysutil_cb, NULL);
 

@@ -4,7 +4,6 @@ on: [push, workflow_dispatch]
 
 env:
   PS3DEV: /usr/local/ps3dev
-  PSL1GHT: /usr/local/ps3dev
 
 jobs:
   setup-toolchain:
@@ -20,25 +19,39 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
-          key: ps3dev-toolchain-ubuntu22-v1
+          key: ps3dev-toolchain-ubuntu22-v2
 
       - name: Build PS3 toolchain (first run only)
         if: steps.cache-ps3dev.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y autoconf automake bison flex texinfo \
-            libncurses5-dev gcc-9 g++-9 make wget libelf-dev libgmp-dev \
-            libmpfr-dev libmpc-dev zlib1g-dev libssl-dev python3 \
-            python-is-python3 git pkg-config patch bzip2 xz-utils libtool
+          set -o pipefail
+          {
+            sudo apt-get update
+            sudo apt-get install -y autoconf automake bison flex texinfo \
+              libncurses-dev libncurses5-dev gcc-9 g++-9 make wget curl \
+              libelf-dev libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev \
+              libssl-dev python3 python3-dev python-is-python3 git \
+              pkg-config patch bzip2 xz-utils libtool libtool-bin unzip rsync
+            sudo apt-get install -y python2-dev || true
 
-          mkdir -p /tmp/gcc9
-          ln -sf /usr/bin/gcc-9 /tmp/gcc9/gcc
-          ln -sf /usr/bin/g++-9 /tmp/gcc9/g++
-          export PATH="/tmp/gcc9:$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
+            mkdir -p /tmp/gcc9
+            ln -sf /usr/bin/gcc-9 /tmp/gcc9/gcc
+            ln -sf /usr/bin/g++-9 /tmp/gcc9/g++
+            export PATH="/tmp/gcc9:$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
+            export PSL1GHT="$PS3DEV/psl1ght"
 
-          git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
-          cd /tmp/ps3toolchain
-          ./toolchain.sh
+            rm -rf /tmp/ps3toolchain
+            git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
+            cd /tmp/ps3toolchain
+            ./toolchain.sh
+          } 2>&1 | tee /tmp/toolchain.log || {
+            echo "### Toolchain Error Log" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 30 /tmp/toolchain.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$(tail -n 8 /tmp/toolchain.log | tr '\n' ' ')"
+            exit 1
+          }
 
   build-game:
     needs: setup-toolchain
@@ -56,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
-          key: ps3dev-toolchain-ubuntu22-v1
+          key: ps3dev-toolchain-ubuntu22-v2
 
       - name: Install runtime tools
         run: |
@@ -65,6 +78,11 @@ jobs:
 
       - name: Build PS3 PKG
         run: |
+          if [ -f "$PS3DEV/psl1ght/ppu_rules" ]; then
+            export PSL1GHT="$PS3DEV/psl1ght"
+          else
+            export PSL1GHT="$PS3DEV"
+          fi
           export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
           make clean || true
           make

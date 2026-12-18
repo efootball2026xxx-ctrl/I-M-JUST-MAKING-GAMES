@@ -54,7 +54,7 @@ static void GpuInit() {
     memset(&vconfig, 0, sizeof(videoConfiguration));
     vconfig.resolution = VIDEO_RESOLUTION_720;
     vconfig.aspect = VIDEO_ASPECT_16_9;
-    vconfig.format = VIDEO_BUFFER_FORMAT_X8R8G8B8;
+    vconfig.format = VIDEO_BUFFER_FORMAT_XRGB;
     videoConfigure(VIDEO_PRIMARY, &vconfig, NULL, 0);
 
     // 3. Allocate Local GPU Memory for Framebuffers (This fixes the black screen)

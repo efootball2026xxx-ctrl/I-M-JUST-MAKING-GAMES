@@ -653,7 +653,7 @@ int main(void) {
 
         float spdKmh = sqrtf(car.vel.x * car.vel.x + car.vel.z * car.vel.z) * 145.0f;
         char hud[48];
-        std::snprintf(hud, sizeof(hud), "SPEED: %d KMH", (int)spdKmh);
+                sprintf(hud, "SPEED: %d KMH", (int)spdKmh);
         draw_hud_text(14, 12, 3, hud, 0xFFFFFFFF);
         if (car.drifting) {
             draw_hud_text(14, 34, 3, "DRIFTING", 0xFFFFCC33);

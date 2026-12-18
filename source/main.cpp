@@ -207,7 +207,8 @@ static void sysutil_cb(u64 status, u64 param, void *userdata) {
 static void init_rsx(void) {
     // ✅ Correct PSL1GHT initialization
     void *host = memalign(1024 * 1024, 1024 * 1024);
-    gcm_ctx = rsxInit(&gcm_ctx, 0x10000, 0x10000, host);
+    s32 ret = rsxInit(&gcm_ctx, 0x10000, 0x10000, host);
+if (ret != 0) return;
 
     gcmSetFlipHandler(flip_handler);
     gcmSetVBlankHandler(vblank_handler);

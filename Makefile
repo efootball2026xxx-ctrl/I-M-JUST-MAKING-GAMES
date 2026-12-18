@@ -4,7 +4,7 @@ BUILD       := build
 SOURCES     := source
 INCLUDES    := include
 
-TITLE       := LEVEL DEVIL
+TITLE       := level_devil
 APPID       := KAWAR0001
 CONTENTID   := UP0001-KAWAR0001_00-0000000000000000
 

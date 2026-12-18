@@ -59,8 +59,11 @@ jobs:
 
             test -n "$asset_url"
             echo "Downloading $asset_url"
-            curl --fail --location --retry 3 "$asset_url" \
-              | tar -xzf - -C "$RUNNER_TEMP/ps3dev-release"
+            archive="$RUNNER_TEMP/ps3dev.tar.gz"
+            curl --fail --location --retry 3 --output "$archive" "$asset_url"
+            test -s "$archive"
+            gzip -t "$archive"
+            tar -xzf "$archive" -C "$RUNNER_TEMP/ps3dev-release"
 
             sdk_root="$(find "$RUNNER_TEMP/ps3dev-release" -type f \
               -path '*/ppu/bin/powerpc64-ps3-elf-gcc' -printf '%h\n' \

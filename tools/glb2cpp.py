@@ -74,7 +74,7 @@ def read_accessor(gltf, bin_data, idx):
             vals = tuple(v/65535.0 for v in vals)
         out.append(vals[0] if ncomp == 1 else vals)
     return out
-  def load_glb(path):
+    def load_glb(path):
     with open(path, "rb") as f:
         data = f.read()
     magic, ver, length = struct.unpack_from("<III", data, 0)

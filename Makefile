@@ -1,9 +1,10 @@
-TARGET      := level-devil
+
+TARGET      := level devil
 BUILD       := build
 SOURCES     := source
 INCLUDES    := include
 
-TITLE       := level devil
+TITLE       := LEVEL DEVIL
 APPID       := KAWAR0001
 CONTENTID   := UP0001-KAWAR0001_00-0000000000000000
 
@@ -16,8 +17,9 @@ include $(PSL1GHT)/ppu_rules
 .RECIPEPREFIX := >
 
 CXX         := powerpc64-ps3-elf-g++
-CPPFILES    := $(wildcard $(SOURCES)/*.cpp)
-OFILES      := $(patsubst $(SOURCES)/%.cpp,$(BUILD)/%.o,$(CPPFILES))
+
+MAIN_SRC    := $(SOURCES)/main.cpp
+MAIN_OBJ    := $(BUILD)/main.o
 
 .PHONY: all clean pkg
 
@@ -26,11 +28,11 @@ all: $(TARGET).self
 $(BUILD):
 > mkdir -p $(BUILD)
 
-$(BUILD)/%.o: $(SOURCES)/%.cpp | $(BUILD)
-> $(CXX) $(CXXFLAGS) -c $< -o $@
+$(MAIN_OBJ): $(MAIN_SRC) | $(BUILD)
+> $(CXX) $(CXXFLAGS) -c $(MAIN_SRC) -o $(MAIN_OBJ)
 
-$(TARGET).elf: $(OFILES)
-> $(CXX) $(OFILES) $(LDFLAGS) $(LIBS) -o $@
+$(TARGET).elf: $(MAIN_OBJ)
+> $(CXX) $(MAIN_OBJ) $(LDFLAGS) $(LIBS) -o $@
 > @if command -v sprxlinker >/dev/null 2>&1; then sprxlinker $@; fi
 
 $(TARGET).self: $(TARGET).elf

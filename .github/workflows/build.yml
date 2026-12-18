@@ -17,8 +17,14 @@ jobs:
       PSL1GHT: ${{ github.workspace }}/ps3dev
 
     steps:
-      - name: Checkout PSL1GHT
+      - name: Checkout game repository
         uses: actions/checkout@v4
+
+      - name: Checkout PSL1GHT SDK source
+        uses: actions/checkout@v4
+        with:
+          repository: ps3dev/PSL1GHT
+          path: psl1ght
 
       - name: Install host build dependencies
         run: |
@@ -79,13 +85,13 @@ jobs:
           } >> "$GITHUB_PATH"
 
       - name: Install PSL1GHT build control files
-        run: make install-ctrl
+        run: make -C psl1ght install-ctrl
 
       - name: Build PSL1GHT
-        run: make -j"$(nproc)"
+        run: make -C psl1ght -j"$(nproc)"
 
       - name: Install PSL1GHT
-        run: make install
+        run: make -C psl1ght install
 
       - name: Verify installed SDK
         run: |
@@ -97,7 +103,7 @@ jobs:
           test -f "$PS3DEV/ppu/ppu/lib/lv2-prx-crt.o"
 
       - name: Test PRX generator
-        run: make -C tools/prxgen check
+        run: make -C psl1ght/tools/prxgen check
 
       - name: Upload PSL1GHT SDK files
         uses: actions/upload-artifact@v4

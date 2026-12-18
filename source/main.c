@@ -412,7 +412,7 @@ static void render_game(u32 *fb) {
 
 int main(void) {
     void *host_addr = memalign(1024 * 1024, HOST_SIZE);
-    context = rsxInit(CB_SIZE, HOST_SIZE, host_addr);
+        rsxInit(&context, CB_SIZE, HOST_SIZE, host_addr);
 
     videoState state;
     videoGetState(0, 0, &state);

@@ -1,14 +1,17 @@
 //=====================================================================
 // DARK LEGACY: BROTHERS OF THE FALLEN (PSL1GHT PS3)
-// CHUNK 1/5: Platform headers, Math, RNG, Dual-Pad Input & Shared State
+// CHUNK 1/5: Platform headers, Native RSX Video Buffers, Math & Input
 //=====================================================================
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <malloc.h>
 #include <sys/time.h>
 #include <io/pad.h>
-#include <tiny3d.h>
+#include <sysutil/video.h>
+#include <rsx/gcm_sys.h>
+#include <rsx/rsx.h>
 
 typedef unsigned char  u8;
 typedef unsigned short u16;
@@ -19,17 +22,86 @@ typedef float          f32;
 
 #define SCR_W 1280
 #define SCR_H 720
+#define REN_W 640
+#define REN_H 360
 #define PI 3.14159265358979323846f
 #define RGBA(r,g,b,a) ((((u32)(r))<<24)|(((u32)(g))<<16)|(((u32)(b))<<8)|((u32)(a)))
 
-//---------------- high-precision POSIX timer ----------------
+//---------------- POSIX high-precision timer ----------------
 static u64 NowUs(void){
   struct timeval tv;
   gettimeofday(&tv, NULL);
   return (u64)tv.tv_sec * 1000000ULL + (u64)tv.tv_usec;
 }
 
-//---------------- 3D vector & matrix library ----------------
+//---------------- native RSX video framebuffer ----------------
+static gcmContextData* g_context = NULL;
+static u32* g_framebuffers[2] = {NULL, NULL};
+static u32 g_fb_offset[2] = {0, 0};
+static int g_cur_fb = 0;
+static u32 g_real_w = SCR_W, g_real_h = SCR_H;
+
+static u32 g_pixbuf[REN_W * REN_H];
+static f32 g_zbuf[REN_W * REN_H];
+
+static void GpuInit(void){
+  videoState state;
+  if(videoGetState(0, 0, &state) == 0){
+    videoResolution res;
+    if(videoGetResolution(state.displayMode.resolution, &res) == 0){
+      g_real_w = res.width;
+      g_real_h = res.height;
+    }
+    videoConfiguration config;
+    memset(&config, 0, sizeof(videoConfiguration));
+    config.resolution = state.displayMode.resolution;
+    config.format = VIDEO_BUFFER_FORMAT_XRGB;
+    config.pitch = g_real_w * 4;
+    config.aspect = state.displayMode.aspect;
+    videoConfigure(0, &config, NULL, 0);
+  }
+
+  void* host_addr = memalign(1024*1024, 1024*1024);
+  if(host_addr) g_context = rsxInit(0x10000, 1024*1024, host_addr);
+
+  u32 fb_size = g_real_w * g_real_h * 4;
+  for(int i = 0; i < 2; i++){
+    g_framebuffers[i] = (u32*)rsxMemalign(64, fb_size);
+    if(g_framebuffers[i]){
+      rsxAddressToOffset(g_framebuffers[i], &g_fb_offset[i]);
+      gcmSetDisplayBuffer(i, g_fb_offset[i], g_real_w * 4, g_real_w, g_real_h);
+    }
+  }
+  gcmResetFlipStatus();
+}
+
+static void GpuFlip(void){
+  if(g_framebuffers[g_cur_fb]){
+    u32* dst = g_framebuffers[g_cur_fb];
+    // 2x upscale render buffer to native 720p display buffer
+    for(int y = 0; y < REN_H; y++){
+      const u32* src_row = &g_pixbuf[y * REN_W];
+      u32* dst_row0 = &dst[(y * 2) * g_real_w];
+      u32* dst_row1 = &dst[(y * 2 + 1) * g_real_w];
+      for(int x = 0; x < REN_W; x++){
+        u32 c = src_row[x];
+        int dx = x * 2;
+        dst_row0[dx] = c;   dst_row0[dx+1] = c;
+        dst_row1[dx] = c;   dst_row1[dx+1] = c;
+      }
+    }
+  }
+  if(g_context){
+    while(gcmGetFlipStatus() != 0){}
+    gcmResetFlipStatus();
+    gcmSetFlip(g_context, g_cur_fb);
+    rsxFlushBuffer(g_context);
+    gcmSetWaitFlip(g_context);
+    g_cur_fb ^= 1;
+  }
+}
+
+//---------------- 3D math ----------------
 struct V3{ f32 x,y,z; };
 static inline V3 v3(f32 x,f32 y,f32 z){ V3 r={x,y,z}; return r; }
 static inline V3 v3add(V3 a,V3 b){ return v3(a.x+b.x,a.y+b.y,a.z+b.z); }
@@ -47,7 +119,7 @@ static inline f32 angleLerp(f32 a,f32 b,f32 t){
 }
 static inline V3 fwdFromYaw(f32 yaw){ return v3(sinf(yaw),0,cosf(yaw)); }
 
-struct M4{ f32 m[16]; }; // column-major for hardware transform
+struct M4{ f32 m[16]; };
 static M4 m4ident(void){
   M4 r; memset(&r,0,sizeof(r)); r.m[0]=r.m[5]=r.m[10]=r.m[15]=1.0f; return r;
 }
@@ -66,7 +138,6 @@ static M4 m4persp(f32 fovy,f32 aspect,f32 zn,f32 zf){
   r.m[10]=(zf+zn)/(zn-zf); r.m[11]=-1.0f; r.m[14]=(2.0f*zf*zn)/(zn-zf);
   return r;
 }
-// Split-Screen projection remap without viewport calls:
 static M4 m4ndcRemap(f32 sx,f32 sy,f32 ox,f32 oy){
   M4 r=m4ident(); r.m[0]=sx; r.m[5]=sy; r.m[12]=ox; r.m[13]=oy; return r;
 }
@@ -82,7 +153,7 @@ static M4 m4lookAt(V3 eye,V3 at,V3 up){
   return r;
 }
 
-//---------------- deterministic level generation RNG ----------------
+//---------------- RNG ----------------
 static u32 g_rng=12345;
 static void rngSeed(u32 s){ g_rng = s? s:1; }
 static u32 rngU(void){ g_rng^=g_rng<<13; g_rng^=g_rng>>17; g_rng^=g_rng<<5; return g_rng; }
@@ -90,7 +161,7 @@ static f32 rngF(void){ return (rngU()&0xFFFFFF)/16777216.0f; }
 static f32 rngRange(f32 a,f32 b){ return a+(b-a)*rngF(); }
 static int  rngInt(int a,int b){ return a+(int)(rngU()%(u32)(b-a+1)); }
 
-//---------------- dual controller input ----------------
+//---------------- input ----------------
 #define PB_CROSS  0x0001
 #define PB_CIRCLE 0x0002
 #define PB_SQUARE 0x0004
@@ -114,7 +185,6 @@ static f32 anaNorm(int v){
   if(fabsf(f)<0.18f) f=0;
   return clampf(f,-1.0f,1.0f);
 }
-
 static void PadInit(void){ ioPadInit(7); }
 static void PadPoll(void){
   padInfo info; ioPadGetInfo(&info);
@@ -150,7 +220,7 @@ static bool padDown(int i,u16 b){ return (P[i].btn&b)!=0; }
 static bool padHit (int i,u16 b){ return (P[i].btn&b)&&!(P[i].prev&b); }
 static bool padAnyHit(u16 b){ return padHit(0,b)||padHit(1,b); }
 
-//---------------- game state, enums & budgets ----------------
+//---------------- shared config & game state ----------------
 enum GameState{ GS_TITLE, GS_PLAY, GS_DEAD, GS_PAUSE, GS_VICTORY };
 enum WorldID{ W_FORGOTTEN=0, W_FROZEN, W_BURNING, W_HAUNTED, W_LOSTCITY, W_DEVIL, W_COUNT };
 enum EnemyClass{ EC_NORMAL=0, EC_FAST, EC_HEAVY, EC_RANGED, EC_ELITE, EC_MINIBOSS, EC_BOSS };
@@ -190,22 +260,15 @@ static u32 LevelSeed(int w,int l){
   return 0x9E3779B9u ^ (u32)(w*7919 + l*104729 + 13);
 }
 
-// Global Forward Declarations
 void Burst(V3 p,u32 col,int n,f32 spd);
 void SpawnPickup(int type,V3 pos);
 bool SolidAt(V3 p,f32 r);
 V3   LevelSpawnPoint(int player);
 //=====================================================================
-// CHUNK 2/5: Renderer (tiny3d), Dual Camera Views & 5x7 Font Engine
+// CHUNK 2/5: Software 3D Rasterizer, Primitives, HUD & Font Engine
 //=====================================================================
-#define MAX3V 24576
-#define MAX2V 16384
-struct CVtx{ f32 x,y,z; u32 c; };
-static struct CVtx g_opq[MAX3V]; static int g_nOpq;
-static struct CVtx g_alp[MAX3V]; static int g_nAlp;
-static struct CVtx g_2d [MAX2V]; static int g_n2d;
 static M4 g_proj[2], g_viewM[2];
-static int g_views=1;
+static int g_curView = 0;
 
 static u32 Shade(u32 c,f32 f){
   u32 a=c&0xFF, r=(c>>24)&0xFF, g=(c>>16)&0xFF, b=(c>>8)&0xFF;
@@ -221,42 +284,55 @@ static u32 MixCol(u32 a,u32 b,f32 t){
   return (r<<24)|(g<<16)|(bl<<8)|al;
 }
 
-static void GpuInit(void){
-  tiny3d_Init(1024*1024);
-}
-static void GpuFrameStart(void){
-  tiny3d_Clear(0x00000000, TINY3D_CLEAR_ALL);
-  tiny3d_AlphaTest(1, 0x08, TINY3D_ALPHA_FUNC_GEQUAL);
-  tiny3d_BlendFunc(1,
-    TINY3D_BLEND_FUNC_SRC_RGB_SRC_ALPHA | TINY3D_BLEND_FUNC_SRC_ALPHA_SRC_ALPHA,
-    TINY3D_BLEND_FUNC_DST_RGB_ONE_MINUS_SRC_ALPHA | TINY3D_BLEND_FUNC_DST_ALPHA_ONE_MINUS_SRC_ALPHA,
-    TINY3D_BLEND_RGB_FUNC_ADD | TINY3D_BLEND_ALPHA_FUNC_ADD);
-}
-static void GpuSubmit(struct CVtx* v, int n){
-  if(n<=0) return;
-  tiny3d_SetPolygon(TINY3D_TRIANGLES);
-  for(int i=0;i<n;i++){
-    tiny3d_VertexColor(v[i].c);
-    tiny3d_VertexPos3(v[i].x,v[i].y,v[i].z);
+static void RasterTriangle(V3 v0, V3 v1, V3 v2, u32 col, bool alpha){
+  f32 minX=fminf(v0.x, fminf(v1.x, v2.x));
+  f32 maxX=fmaxf(v0.x, fmaxf(v1.x, v2.x));
+  f32 minY=fminf(v0.y, fminf(v1.y, v2.y));
+  f32 maxY=fmaxf(v0.y, fmaxf(v1.y, v2.y));
+
+  int x0=(int)clampf(minX, 0, REN_W-1);
+  int x1=(int)clampf(maxX+1.0f, 0, REN_W-1);
+  int y0=(int)clampf(minY, 0, REN_H-1);
+  int y1=(int)clampf(maxY+1.0f, 0, REN_H-1);
+
+  f32 denom=(v1.y - v2.y)*(v0.x - v2.x) + (v2.x - v1.x)*(v0.y - v2.y);
+  if(fabsf(denom) < 1e-5f) return;
+  f32 invDenom=1.0f/denom;
+
+  for(int y=y0; y<=y1; y++){
+    f32 py=(f32)y + 0.5f;
+    int rowIdx=y*REN_W;
+    for(int x=x0; x<=x1; x++){
+      f32 px=(f32)x + 0.5f;
+      f32 w0=((v1.y - v2.y)*(px - v2.x) + (v2.x - v1.x)*(py - v2.y)) * invDenom;
+      f32 w1=((v2.y - v0.y)*(px - v2.x) + (v0.x - v2.x)*(py - v2.y)) * invDenom;
+      f32 w2=1.0f - w0 - w1;
+      if(w0>=0 && w1>=0 && w2>=0){
+        f32 z=w0*v0.z + w1*v1.z + w2*v2.z;
+        int idx=rowIdx+x;
+        if(z < g_zbuf[idx]){
+          if(!alpha) g_zbuf[idx]=z;
+          g_pixbuf[idx] = alpha? MixCol(g_pixbuf[idx], col, (col&0xFF)/255.0f) : col;
+        }
+      }
+    }
   }
-  tiny3d_End();
 }
 
-static void emit3V(struct CVtx* b, int* n, V3 a, V3 b2, V3 c, u32 col){
-  if(*n+3>MAX3V) return;
-  b[(*n)++]=(struct CVtx){a.x,a.y,a.z,col};
-  b[(*n)++]=(struct CVtx){b2.x,b2.y,b2.z,col};
-  b[(*n)++]=(struct CVtx){c.x,c.y,c.z,col};
-}
-static void tri3(V3 a,V3 b,V3 c,u32 col){ emit3V(g_opq,&g_nOpq,a,b,c,col); }
-static void tri3A(V3 a,V3 b,V3 c,u32 col){ emit3V(g_alp,&g_nAlp,a,b,c,col); }
-
-static void quad2(f32 x,f32 y,f32 w,f32 h,u32 col){
-  if(g_n2d+6>MAX2V) return;
-  f32 x0=x,y0=y,x1=x+w,y1=y+h;
-  struct CVtx A={x0,y0,0,col},B={x1,y0,0,col},C={x1,y1,0,col},D={x0,y1,0,col};
-  g_2d[g_n2d++]=A; g_2d[g_n2d++]=B; g_2d[g_n2d++]=C;
-  g_2d[g_n2d++]=A; g_2d[g_n2d++]=C; g_2d[g_n2d++]=D;
+static void DrawTriangle3D(V3 a, V3 b, V3 c, u32 col, bool alpha){
+  M4 mat = m4mul(g_proj[g_curView], g_viewM[g_curView]);
+  V3 pts[3]={a,b,c};
+  V3 scr[3];
+  for(int i=0;i<3;i++){
+    f32 x=pts[i].x*mat.m[0] + pts[i].y*mat.m[4] + pts[i].z*mat.m[8] + mat.m[12];
+    f32 y=pts[i].x*mat.m[1] + pts[i].y*mat.m[5] + pts[i].z*mat.m[9] + mat.m[13];
+    f32 z=pts[i].x*mat.m[2] + pts[i].y*mat.m[6] + pts[i].z*mat.m[10] + mat.m[14];
+    f32 w=pts[i].x*mat.m[3] + pts[i].y*mat.m[7] + pts[i].z*mat.m[11] + mat.m[15];
+    if(w<=0.1f) return;
+    f32 invW=1.0f/w;
+    scr[i]=v3((x*invW*0.5f + 0.5f)*REN_W, (1.0f - (y*invW*0.5f + 0.5f))*REN_H, z*invW);
+  }
+  RasterTriangle(scr[0], scr[1], scr[2], col, alpha);
 }
 
 static const int BOXTRI[12][3]={ {0,1,2},{0,2,3},{4,6,5},{4,5,7},{0,4,5},{0,5,1},
@@ -266,7 +342,7 @@ static const f32 BOXSIDE[12]={0.9f,0.9f, 0.75f,0.75f, 0.85f,0.85f, 0.7f,0.7f, 1.
 void DrawBox(V3 c,V3 sz,u32 col){
   V3 v[8]; f32 hx=sz.x*0.5f,hy=sz.y*0.5f,hz=sz.z*0.5f;
   for(int i=0;i<8;i++) v[i]=v3(c.x+((i&1)?hx:-hx), c.y+((i&2)?hy:-hy), c.z+((i&4)?hz:-hz));
-  for(int t=0;t<12;t++) tri3(v[BOXTRI[t][0]],v[BOXTRI[t][1]],v[BOXTRI[t][2]],Shade(col,BOXSIDE[t]));
+  for(int t=0;t<12;t++) DrawTriangle3D(v[BOXTRI[t][0]],v[BOXTRI[t][1]],v[BOXTRI[t][2]],Shade(col,BOXSIDE[t]),false);
 }
 void DrawBoxRot(V3 c,V3 sz,f32 yaw,u32 col){
   V3 v[8]; f32 hx=sz.x*0.5f,hy=sz.y*0.5f,hz=sz.z*0.5f, cs=cosf(yaw),sn=sinf(yaw);
@@ -274,29 +350,42 @@ void DrawBoxRot(V3 c,V3 sz,f32 yaw,u32 col){
     f32 x=((i&1)?hx:-hx), z=((i&4)?hz:-hz);
     v[i]=v3(c.x+x*cs-z*sn, c.y+((i&2)?hy:-hy), c.z+x*sn+z*cs);
   }
-  for(int t=0;t<12;t++) tri3(v[BOXTRI[t][0]],v[BOXTRI[t][1]],v[BOXTRI[t][2]],Shade(col,BOXSIDE[t]));
+  for(int t=0;t<12;t++) DrawTriangle3D(v[BOXTRI[t][0]],v[BOXTRI[t][1]],v[BOXTRI[t][2]],Shade(col,BOXSIDE[t]),false);
 }
 void DrawCylinder(V3 c,f32 r,f32 h,u32 col){
-  int seg=CFG.lowDetail? 6:10;
+  int seg=CFG.lowDetail? 6:8;
   f32 y0=c.y, y1=c.y+h;
   for(int i=0;i<seg;i++){
     f32 a0=(f32)i/seg*2*PI, a1=(f32)(i+1)/seg*2*PI;
     V3 p0=v3(c.x+cosf(a0)*r,y0,c.z+sinf(a0)*r), p1=v3(c.x+cosf(a1)*r,y0,c.z+sinf(a1)*r);
     V3 p2=v3(c.x+cosf(a1)*r,y1,c.z+sinf(a1)*r), p3=v3(c.x+cosf(a0)*r,y1,c.z+sinf(a0)*r);
-    u32 sc=Shade(col,0.65f+0.35f*(0.5f+0.5f*sinf((a0+a1)*0.5f)));
-    tri3(p0,p1,p2,sc); tri3(p0,p2,p3,sc);
-    tri3(v3(c.x,y1,c.z),p3,p2,col);
+    u32 sc=Shade(col,0.7f+0.3f*sinf((a0+a1)*0.5f));
+    DrawTriangle3D(p0,p1,p2,sc,false); DrawTriangle3D(p0,p2,p3,sc,false);
+    DrawTriangle3D(v3(c.x,y1,c.z),p3,p2,col,false);
   }
 }
 void DrawGroundQuad(V3 c,f32 w,f32 d,u32 col){
   V3 a=v3(c.x-w*0.5f,c.y,c.z-d*0.5f), b=v3(c.x+w*0.5f,c.y,c.z-d*0.5f);
   V3 e=v3(c.x+w*0.5f,c.y,c.z+d*0.5f), f=v3(c.x-w*0.5f,c.y,c.z+d*0.5f);
-  tri3(a,b,e,col); tri3(a,e,f,col);
+  DrawTriangle3D(a,b,e,col,false); DrawTriangle3D(a,e,f,col,false);
 }
 void DrawGroundQuadA(V3 c,f32 w,f32 d,u32 col){
   V3 a=v3(c.x-w*0.5f,c.y,c.z-d*0.5f), b=v3(c.x+w*0.5f,c.y,c.z-d*0.5f);
   V3 e=v3(c.x+w*0.5f,c.y,c.z+d*0.5f), f=v3(c.x-w*0.5f,c.y,c.z+d*0.5f);
-  tri3A(a,b,e,col); tri3A(a,e,f,col);
+  DrawTriangle3D(a,b,e,col,true); DrawTriangle3D(a,e,f,col,true);
+}
+
+static void FillRect2D(f32 x, f32 y, f32 w, f32 h, u32 col){
+  int x0=(int)clampf(x*0.5f, 0, REN_W-1);
+  int x1=(int)clampf((x+w)*0.5f, 0, REN_W-1);
+  int y0=(int)clampf(y*0.5f, 0, REN_H-1);
+  int y1=(int)clampf((y+h)*0.5f, 0, REN_H-1);
+  for(int r=y0; r<=y1; r++){
+    int row=r*REN_W;
+    for(int c=x0; c<=x1; c++){
+      g_pixbuf[row+c]=col;
+    }
+  }
 }
 
 static const u8 FONT[48][7]={
@@ -335,7 +424,7 @@ static int glyphIdx(char c){
 }
 
 static void ViewRect(int view,f32* x,f32* y,f32* w,f32* h){
-  if(view<0||g_views<2){ *x=0;*y=0;*w=SCR_W;*h=SCR_H; return; }
+  if(view<0||CFG.players<2){ *x=0;*y=0;*w=SCR_W;*h=SCR_H; return; }
   if(CFG.splitVertical){ *x=view?SCR_W/2:0; *y=0; *w=SCR_W/2; *h=SCR_H; }
   else                 { *x=0; *y=view?SCR_H/2:0; *w=SCR_W; *h=SCR_H/2; }
 }
@@ -347,21 +436,22 @@ void DrawText2D(int view,f32 x,f32 y,f32 s,u32 col,const char* txt){
     if(*p=='\n'){ cy+=10.0f*s; cx=rx+x; continue; }
     const u8* g=FONT[glyphIdx(*p)];
     for(int r=0;r<7;r++) for(int c=0;c<5;c++)
-      if((g[r]>>(4-c))&1) quad2(cx+c*s,cy+r*s,s,s,col);
+      if((g[r]>>(4-c))&1) FillRect2D(cx+c*s,cy+r*s,s,s,col);
     cx+=6*s;
   }
 }
 
 void DrawBar2D(int view,f32 x,f32 y,f32 w,f32 h,f32 t,u32 bg,u32 fg){
   f32 rx,ry,rw,rh; ViewRect(view,&rx,&ry,&rw,&rh);
-  quad2(rx+x-1,ry+y-1,w+2,h+2,RGBA(0,0,0,200));
-  quad2(rx+x,ry+y,w,h,bg);
-  quad2(rx+x,ry+y,w*clampf(t,0,1),h,fg);
+  FillRect2D(rx+x-1,ry+y-1,w+2,h+2,RGBA(0,0,0,200));
+  FillRect2D(rx+x,ry+y,w,h,bg);
+  FillRect2D(rx+x,ry+y,w*clampf(t,0,1),h,fg);
 }
 
 void SetViewCamera(int view,V3 eye,V3 at){
+  g_curView=view;
   f32 aspect,fov; M4 remap=m4ident();
-  if(g_views<2){ aspect=(f32)SCR_W/SCR_H; fov=60.0f; }
+  if(CFG.players<2){ aspect=(f32)SCR_W/SCR_H; fov=60.0f; }
   else if(CFG.splitVertical){
     aspect=(SCR_W*0.5f)/SCR_H; fov=68.0f;
     remap=m4ndcRemap(0.5f,1.0f, view?0.5f:-0.5f, 0.0f);
@@ -376,23 +466,15 @@ void SetViewCamera(int view,V3 eye,V3 at){
 
 void RendererInit(void){ GpuInit(); }
 void BeginFrame(void){
-  g_nOpq=g_nAlp=g_n2d=0;
-  g_views=(CFG.players==2)?2:1;
-  GpuFrameStart();
-}
-void EndFrame(void){
-  for(int v=0;v<g_views;v++){
-    tiny3d_SetMatrixModelView((MATRIX*)&g_viewM[v]);
-    tiny3d_SetProjectionMatrix((MATRIX*)&g_proj[v]);
-    GpuSubmit(g_opq,g_nOpq);
-    GpuSubmit(g_alp,g_nAlp);
+  // Clear depth & color
+  for(int i=0;i<REN_W*REN_H;i++){
+    g_pixbuf[i]=0x14141E;
+    g_zbuf[i]=1e9f;
   }
-  tiny3d_Project2D();
-  GpuSubmit(g_2d,g_n2d);
-  tiny3d_Flip();
 }
+void EndFrame(void){ GpuFlip(); }
 //=====================================================================
-// CHUNK 3/5: Players, Combat Engine, Co-op Revive & Procedural Look
+// CHUNK 3/5: Player Mechanics, Combat Engine, Co-op Revive & Look
 //=====================================================================
 enum{ SFX_SWING=0,SFX_HIT,SFX_HURT,SFX_DODGE,SFX_LEVELUP,SFX_REVIVE,SFX_ABILITY,SFX_PICKUP };
 void SFX_Play(int id);

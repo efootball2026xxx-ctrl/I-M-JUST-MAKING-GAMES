@@ -66,7 +66,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
-          key: ps3dev-full-ubuntu22-v1
+          key: ps3dev-full-ubuntu22-v2
 
       - name: Restore GCC cache if full SDK not cached yet
         if: steps.cache-full.outputs.cache-hit != 'true'
@@ -93,7 +93,19 @@ jobs:
             git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
             cd /tmp/ps3toolchain
             find scripts -type f ! -name '008-*' -delete
-            ./toolchain.sh
+
+            if ! ./toolchain.sh; then
+              echo "Recovering lv2.ld install order..."
+              cd /tmp/ps3toolchain/build/psl1ght
+              mkdir -p "$PS3DEV/ppu/lib" "$PS3DEV/ppu/powerpc64-ps3-elf/lib"
+              find . -name "lv2.ld" -exec cp -v {} "$PS3DEV/ppu/lib/lv2.ld" \; || true
+              find . -name "lv2.ld" -exec cp -v {} "$PS3DEV/ppu/powerpc64-ps3-elf/lib/lv2.ld" \; || true
+              make -C tools install || true
+              make -C ppu install
+              make -C spu install
+              make
+              make install
+            fi
           } 2>&1 | tee /tmp/psl1ght.log || {
             echo "### PSL1GHT Error Log" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -118,7 +130,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
-          key: ps3dev-full-ubuntu22-v1
+          key: ps3dev-full-ubuntu22-v2
 
       - name: Install runtime tools
         run: |
@@ -127,15 +139,24 @@ jobs:
 
       - name: Build PS3 PKG
         run: |
-          if [ -f "$PS3DEV/psl1ght/ppu_rules" ]; then
-            export PSL1GHT="$PS3DEV/psl1ght"
-          else
-            export PSL1GHT="$PS3DEV"
-          fi
-          export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
-          make clean || true
-          make
-          make pkg
+          set -o pipefail
+          {
+            if [ -f "$PS3DEV/psl1ght/ppu_rules" ]; then
+              export PSL1GHT="$PS3DEV/psl1ght"
+            else
+              export PSL1GHT="$PS3DEV"
+            fi
+            export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
+            make clean || true
+            make
+            make pkg
+          } 2>&1 | tee /tmp/game.log || {
+            echo "### Game Build Error Log" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 35 /tmp/game.log | fold -s -w 70 >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
 
       - name: Upload PKG
         uses: actions/upload-artifact@v4

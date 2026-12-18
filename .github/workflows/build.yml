@@ -4,9 +4,10 @@ on: [push, workflow_dispatch]
 
 env:
   PS3DEV: /usr/local/ps3dev
+  PSL1GHT: /usr/local/ps3dev
 
 jobs:
-  setup-toolchain:
+  build-gcc:
     runs-on: ubuntu-22.04
     steps:
       - name: Prepare PS3DEV folder
@@ -14,15 +15,15 @@ jobs:
           sudo mkdir -p /usr/local/ps3dev
           sudo chown -R $USER:$USER /usr/local/ps3dev
 
-      - name: Restore cached PS3 toolchain
-        id: cache-ps3dev
+      - name: Restore cached PS3 GCC
+        id: cache-gcc
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
-          key: ps3dev-toolchain-ubuntu22-v2
+          key: ps3dev-gcc-ubuntu22-v1
 
-      - name: Build PS3 toolchain (first run only)
-        if: steps.cache-ps3dev.outputs.cache-hit != 'true'
+      - name: Build PS3 GCC (001-007, cached forever once done)
+        if: steps.cache-gcc.outputs.cache-hit != 'true'
         run: |
           set -o pipefail
           {
@@ -32,29 +33,76 @@ jobs:
               libelf-dev libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev \
               libssl-dev python3 python3-dev python-is-python3 git \
               pkg-config patch bzip2 xz-utils libtool libtool-bin unzip rsync
-            sudo apt-get install -y python2-dev || true
 
             mkdir -p /tmp/gcc9
             ln -sf /usr/bin/gcc-9 /tmp/gcc9/gcc
             ln -sf /usr/bin/g++-9 /tmp/gcc9/g++
             export PATH="/tmp/gcc9:$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
-            export PSL1GHT="$PS3DEV/psl1ght"
 
             rm -rf /tmp/ps3toolchain
             git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
             cd /tmp/ps3toolchain
+            rm -f scripts/008-*.sh scripts/009-*.sh
             ./toolchain.sh
-          } 2>&1 | tee /tmp/toolchain.log || {
-            echo "### Toolchain Error Log" >> "$GITHUB_STEP_SUMMARY"
+          } 2>&1 | tee /tmp/gcc.log || {
+            echo "### GCC Error Log" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 30 /tmp/toolchain.log >> "$GITHUB_STEP_SUMMARY"
+            tail -n 30 /tmp/gcc.log | fold -s -w 70 >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::$(tail -n 8 /tmp/toolchain.log | tr '\n' ' ')"
+            exit 1
+          }
+
+  build-psl1ght:
+    needs: build-gcc
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Prepare PS3DEV folder
+        run: |
+          sudo mkdir -p /usr/local/ps3dev
+          sudo chown -R $USER:$USER /usr/local/ps3dev
+
+      - name: Restore cached full PS3 SDK
+        id: cache-full
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/ps3dev
+          key: ps3dev-full-ubuntu22-v1
+
+      - name: Restore GCC cache if full SDK not cached yet
+        if: steps.cache-full.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: /usr/local/ps3dev
+          key: ps3dev-gcc-ubuntu22-v1
+
+      - name: Build PSL1GHT (008)
+        if: steps.cache-full.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          {
+            sudo apt-get update
+            sudo apt-get install -y autoconf automake bison flex texinfo \
+              libncurses-dev make wget curl libelf-dev libgmp-dev libmpfr-dev \
+              libmpc-dev zlib1g-dev libssl-dev python3 python3-dev \
+              python-is-python3 git pkg-config patch bzip2 xz-utils libtool
+
+            export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
+
+            rm -rf /tmp/ps3toolchain
+            git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
+            cd /tmp/ps3toolchain
+            find scripts -type f ! -name '008-*' -delete
+            ./toolchain.sh
+          } 2>&1 | tee /tmp/psl1ght.log || {
+            echo "### PSL1GHT Error Log" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 35 /tmp/psl1ght.log | fold -s -w 70 >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
 
   build-game:
-    needs: setup-toolchain
+    needs: build-psl1ght
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout code
@@ -65,11 +113,11 @@ jobs:
           sudo mkdir -p /usr/local/ps3dev
           sudo chown -R $USER:$USER /usr/local/ps3dev
 
-      - name: Restore cached PS3 toolchain
+      - name: Restore cached full PS3 SDK
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
-          key: ps3dev-toolchain-ubuntu22-v2
+          key: ps3dev-full-ubuntu22-v1
 
       - name: Install runtime tools
         run: |

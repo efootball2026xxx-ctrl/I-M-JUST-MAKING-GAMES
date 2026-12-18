@@ -1,6 +1,6 @@
 //=====================================================================
 // DARK LEGACY: BROTHERS OF THE FALLEN (PSL1GHT PS3)
-// CHUNK 1/5: Platform headers, Native RSX Video Buffers, Math & Input
+// CHUNK 1/5: Native Headers, RSX Initialization, Math & Pad Input
 //=====================================================================
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,17 +8,11 @@
 #include <math.h>
 #include <malloc.h>
 #include <sys/time.h>
+#include <ppu-types.h>
 #include <io/pad.h>
 #include <sysutil/video.h>
 #include <rsx/gcm_sys.h>
 #include <rsx/rsx.h>
-
-typedef unsigned char  u8;
-typedef unsigned short u16;
-typedef unsigned int   u32;
-typedef unsigned long long u64;
-typedef int            s32;
-typedef float          f32;
 
 #define SCR_W 1280
 #define SCR_H 720
@@ -62,7 +56,9 @@ static void GpuInit(void){
   }
 
   void* host_addr = memalign(1024*1024, 1024*1024);
-  if(host_addr) g_context = rsxInit(0x10000, 1024*1024, host_addr);
+  if(host_addr){
+    rsxInit(&g_context, 0x10000, 1024*1024, host_addr);
+  }
 
   u32 fb_size = g_real_w * g_real_h * 4;
   for(int i = 0; i < 2; i++){
@@ -78,7 +74,6 @@ static void GpuInit(void){
 static void GpuFlip(void){
   if(g_framebuffers[g_cur_fb]){
     u32* dst = g_framebuffers[g_cur_fb];
-    // 2x upscale render buffer to native 720p display buffer
     for(int y = 0; y < REN_H; y++){
       const u32* src_row = &g_pixbuf[y * REN_W];
       u32* dst_row0 = &dst[(y * 2) * g_real_w];
@@ -94,7 +89,7 @@ static void GpuFlip(void){
   if(g_context){
     while(gcmGetFlipStatus() != 0){}
     gcmResetFlipStatus();
-    gcmSetFlip(g_context, g_cur_fb);
+    gcmSetFlip(g_context, (u8)g_cur_fb);
     rsxFlushBuffer(g_context);
     gcmSetWaitFlip(g_context);
     g_cur_fb ^= 1;
@@ -115,7 +110,10 @@ static inline f32 v3distXZ(V3 a,V3 b){ f32 dx=a.x-b.x,dz=a.z-b.z; return sqrtf(d
 static inline f32 clampf(f32 v,f32 lo,f32 hi){ return v<lo?lo:(v>hi?hi:v); }
 static inline f32 lerpf(f32 a,f32 b,f32 t){ return a+(b-a)*t; }
 static inline f32 angleLerp(f32 a,f32 b,f32 t){
-  f32 d=b-a; while(d>PI) d-=2.0f*PI; while(d<-PI) d+=2.0f*PI; return a+d*t;
+  f32 d=b-a;
+  while(d > PI) { d -= 2.0f*PI; }
+  while(d < -PI) { d += 2.0f*PI; }
+  return a+d*t;
 }
 static inline V3 fwdFromYaw(f32 yaw){ return v3(sinf(yaw),0,cosf(yaw)); }
 
@@ -162,20 +160,21 @@ static f32 rngRange(f32 a,f32 b){ return a+(b-a)*rngF(); }
 static int  rngInt(int a,int b){ return a+(int)(rngU()%(u32)(b-a+1)); }
 
 //---------------- input ----------------
-#define PB_CROSS  0x0001
-#define PB_CIRCLE 0x0002
-#define PB_SQUARE 0x0004
-#define PB_TRI    0x0008
-#define PB_L1     0x0010
-#define PB_R1     0x0020
-#define PB_L2     0x0040
-#define PB_R2     0x0080
-#define PB_START  0x0100
-#define PB_SELECT 0x0200
-#define PB_UP     0x1000
-#define PB_DOWN   0x2000
-#define PB_LEFT   0x4000
-#define PB_RIGHT  0x8000
+#define PB_CROSS    0x0001
+#define PB_CIRCLE   0x0002
+#define PB_SQUARE   0x0004
+#define PB_TRI      0x0008
+#define PB_TRIANGLE 0x0008
+#define PB_L1       0x0010
+#define PB_R1       0x0020
+#define PB_L2       0x0040
+#define PB_R2       0x0080
+#define PB_START    0x0100
+#define PB_SELECT   0x0200
+#define PB_UP       0x1000
+#define PB_DOWN     0x2000
+#define PB_LEFT     0x4000
+#define PB_RIGHT    0x8000
 
 struct PadState{ bool connected; u16 btn, prev; f32 lx,ly,rx,ry; };
 static PadState P[2];
@@ -197,7 +196,7 @@ static void PadPoll(void){
         if(d.BTN_CROSS)    P[i].btn|=PB_CROSS;
         if(d.BTN_CIRCLE)   P[i].btn|=PB_CIRCLE;
         if(d.BTN_SQUARE)   P[i].btn|=PB_SQUARE;
-        if(d.BTN_TRIANGLE) P[i].btn|=PB_TRI;
+        if(d.BTN_TRIANGLE) P[i].btn|=PB_TRIANGLE;
         if(d.BTN_L1)       P[i].btn|=PB_L1;
         if(d.BTN_R1)       P[i].btn|=PB_R1;
         if(d.BTN_L2)       P[i].btn|=PB_L2;
@@ -466,975 +465,1095 @@ void SetViewCamera(int view,V3 eye,V3 at){
 
 void RendererInit(void){ GpuInit(); }
 void BeginFrame(void){
-  // Clear depth & color
   for(int i=0;i<REN_W*REN_H;i++){
     g_pixbuf[i]=0x14141E;
     g_zbuf[i]=1e9f;
   }
 }
 void EndFrame(void){ GpuFlip(); }
-//=====================================================================
-// CHUNK 3/5: Player Mechanics, Combat Engine, Co-op Revive & Look
-//=====================================================================
-enum{ SFX_SWING=0,SFX_HIT,SFX_HURT,SFX_DODGE,SFX_LEVELUP,SFX_REVIVE,SFX_ABILITY,SFX_PICKUP };
-void SFX_Play(int id);
+// ============================================================================
+// PARTICLE ENGINE (Snow, Rain, Embers, Blood, Magic, Sparks)
+// ============================================================================
+#define MAX_PARTICLES 384
 
-int  EnemyNearest(V3 p,f32 maxd);
-V3   EnemyPos(int idx);
-int  EnemyValid(int idx);
-int  EnemiesDamageInArc(V3 from,f32 yaw,f32 range,f32 cosArc,f32 dmg,int pl,f32 knock);
-
-enum PAtk{ ATK_NONE=0, ATK_LIGHT, ATK_HEAVY, ATK_SPIN };
-struct Player{
-  bool active;
-  V3 pos,vel; f32 yaw; bool onGround;
-  f32 hp,maxHp,energy;
-  f32 animT,moving;
-  int atkType; f32 atkT,atkDur,atkCD; int combo; bool atkHitDone;
-  f32 dodgeT,dodgeCD; V3 dodgeDir; bool dashDmg;
-  bool guarding; int lockIdx;
-  bool dead,downed; f32 bleedout,reviveProg;
-  int xp,level; u32 abilities; int curAbility;
-  u32 colBody,colTrim,colSkin,colPlume; f32 scale; int helmet;
-  f32 camYaw,camPitch; f32 hurtFlash;
+enum ParticleType {
+    PART_SPARK = 0,
+    PART_BLOOD,
+    PART_EMBER,
+    PART_SNOW,
+    PART_RAIN,
+    PART_MAGIC,
+    PART_SHOCKWAVE
 };
-static struct Player PL[2];
 
-static const u32 BODY_COLS[6]={0x5A5A6EFF,0x6E4A2FFF,0x2F4A6EFF,0x3F6E3AFF,0x6E2F3FFF,0x4A4A4AFF};
-static const u32 TRIM_COLS[6]={0xC8A832FF,0xC0C0C8FF,0x8A2F2FFF,0x2F8A8AFF,0x7A4AC8FF,0xC87A2FFF};
+struct Particle {
+    Vec3  pos;
+    Vec3  vel;
+    u32   color;
+    float life;
+    float max_life;
+    float size;
+    u8    type;
+    u8    active;
+};
 
-static void GenAppearance(int i){
-  rngSeed(0xBADC0DEu + (u32)i*7777u + (u32)(PL[i].level*131u));
-  PL[i].colBody=BODY_COLS[rngInt(0,5)];
-  PL[i].colTrim=TRIM_COLS[rngInt(0,5)];
-  PL[i].colSkin=RGBA(200+rngInt(-30,30),160+rngInt(-25,25),120+rngInt(-20,20),255);
-  PL[i].colPlume=TRIM_COLS[rngInt(0,5)];
-  PL[i].helmet=rngInt(0,3);
-  PL[i].scale=rngRange(0.95f,1.06f);
-}
-static void SetBaseStats(int i,int level){
-  PL[i].level=level;
-  PL[i].maxHp=100.0f+20.0f*(level-1);
-  PL[i].hp=PL[i].maxHp;
-  PL[i].energy=50;
-  PL[i].abilities=0;
-  if(level>=2) PL[i].abilities|=(1<<AB_DASH);
-  if(level>=3) PL[i].abilities|=(1<<AB_SPIN);
-  if(level>=5) PL[i].abilities|=(1<<AB_QUAKE);
-  if(level>=7) PL[i].abilities|=(1<<AB_HEALPULSE);
-}
-void ResetPlayers(void){
-  for(int i=0;i<2;i++){
-    memset(&PL[i],0,sizeof(struct Player));
-    PL[i].active=(i==0||CFG.players==2);
-    PL[i].lockIdx=-1;
-    SetBaseStats(i,1);
-    GenAppearance(i);
-    PL[i].pos=LevelSpawnPoint(i);
-    PL[i].camYaw=PI;
-    PL[i].yaw=PI;
-  }
-}
-void PlayersRespawn(void){
-  for(int i=0;i<2;i++){
-    if(!PL[i].active) continue;
-    PL[i].pos=LevelSpawnPoint(i);
-    PL[i].vel=v3(0,0,0);
-    PL[i].hp=PL[i].maxHp;
-    PL[i].dead=false;
-    PL[i].downed=false;
-    PL[i].bleedout=0;
-    PL[i].reviveProg=0;
-    PL[i].atkType=ATK_NONE;
-    PL[i].dodgeT=0;
-    PL[i].lockIdx=-1;
-  }
-}
-void PlayerJoin(int i){
-  if(PL[i].active) return;
-  int other=i^1;
-  int lvl=PL[other].active? PL[other].level:1;
-  memset(&PL[i],0,sizeof(struct Player));
-  PL[i].active=true;
-  PL[i].lockIdx=-1;
-  SetBaseStats(i,lvl);
-  GenAppearance(i);
-  PL[i].pos=v3add(PL[other].active? PL[other].pos : LevelSpawnPoint(i), v3(2,0,0));
-  PL[i].camYaw=PI;
-  CFG.players=2;
-}
-V3   PlayerPos(int i){ return PL[i].pos; }
-bool PlayerAlive(int i){ return PL[i].active && !PL[i].dead && !PL[i].downed; }
-int  PlayerDowned(int i){ return PL[i].downed?1:0; }
-int  PlayerLevel(int i){ return PL[i].level; }
-f32  PlayerHpRatio(int i){ return PL[i].maxHp>0? PL[i].hp/PL[i].maxHp:0; }
-f32  PlayerEnergyRatio(int i){ return PL[i].energy/100.0f; }
-f32  PlayerXpRatio(int i){ int n=60*PL[i].level+40*PL[i].level*PL[i].level; return (f32)PL[i].xp/n; }
-f32  PlayerBleedout(int i){ return PL[i].bleedout/25.0f; }
-int  PlayerCurAbility(int i){ return PL[i].curAbility; }
-void PlayerHeal(int i,f32 amt){ if(!PL[i].dead){ PL[i].hp=clampf(PL[i].hp+amt,0,PL[i].maxHp); } }
+static Particle g_particles[MAX_PARTICLES];
 
-void PlayerAddXP(int i,int xp){
-  if(!PL[i].active||PL[i].dead) return;
-  PL[i].xp+=xp;
-  for(;;){
-    int next=60*PL[i].level+40*PL[i].level*PL[i].level;
-    if(PL[i].xp<next) break;
-    PL[i].xp-=next; PL[i].level++;
-    PL[i].maxHp+=20; PL[i].hp=PL[i].maxHp;
-    if(PL[i].level==2) PL[i].abilities|=(1<<AB_DASH);
-    if(PL[i].level==3) PL[i].abilities|=(1<<AB_SPIN);
-    if(PL[i].level==5) PL[i].abilities|=(1<<AB_QUAKE);
-    if(PL[i].level==7) PL[i].abilities|=(1<<AB_HEALPULSE);
-    GenAppearance(i);
-    Burst(PL[i].pos,RGBA(255,215,0,255),24,6);
-    SFX_Play(SFX_LEVELUP);
-  }
-}
-void PlayerDamage(int i,f32 dmg,V3 from){
-  struct Player* p=&PL[i];
-  if(!p->active||p->dead||p->downed) return;
-  if(p->dodgeT>0) return;
-  if(p->guarding){
-    f32 ay=atan2f(from.x-p->pos.x,from.z-p->pos.z);
-    f32 d=ay-p->yaw;
-    while(d>PI) d-=2*PI; while(d<-PI) d+=2*PI;
-    if(fabsf(d)<1.05f){ dmg*=0.25f; p->energy=clampf(p->energy+6,0,100); }
-  }
-  p->hp-=dmg; p->hurtFlash=0.25f;
-  SFX_Play(SFX_HURT);
-  Burst(p->pos,RGBA(200,30,30,255),10,4);
-  if(p->hp<=0){
-    p->hp=0;
-    int o=i^1;
-    if(PL[o].active && !PL[o].dead && !PL[o].downed){
-      p->downed=true; p->bleedout=25.0f; p->reviveProg=0;
-    } else p->dead=true;
-  }
-}
-static f32 PlayerDmg(int i,f32 base){ return base*(1.0f+0.08f*(PL[i].level-1)); }
-
-static void UseAbility(int i){
-  struct Player* p=&PL[i];
-  if(!(p->abilities&(1<<p->curAbility))) return;
-  static const f32 COST[AB_COUNT]={20,30,45,40};
-  if(p->energy<COST[p->curAbility]) return;
-  p->energy-=COST[p->curAbility];
-  SFX_Play(SFX_ABILITY);
-  switch(p->curAbility){
-    case AB_DASH: p->dodgeT=0.28f; p->dodgeDir=fwdFromYaw(p->yaw); p->dashDmg=true; break;
-    case AB_SPIN: p->atkType=ATK_SPIN; p->atkT=p->atkDur=0.45f; p->atkHitDone=false; break;
-    case AB_QUAKE:
-      if(p->onGround){
-        EnemiesDamageInArc(p->pos,0,6.5f,-2.0f,PlayerDmg(i,40),i,8.0f);
-        Burst(p->pos,RGBA(160,110,60,255),40,9);
-      }
-      break;
-    case AB_HEALPULSE:
-      PlayerHeal(i,p->maxHp*0.35f);
-      PlayerHeal(i^1,PL[i^1].maxHp*0.35f);
-      Burst(p->pos,RGBA(80,255,120,255),30,5);
-      break;
-  }
+void Particles_Init() {
+    memset(g_particles, 0, sizeof(g_particles));
 }
 
-void UpdatePlayers(f32 dt){
-  for(int i=0;i<2;i++){
-    struct Player* p=&PL[i];
-    if(!p->active||p->dead) continue;
-    if(p->hurtFlash>0) p->hurtFlash-=dt;
-
-    if(p->downed){
-      p->bleedout-=dt;
-      int o=i^1;
-      if(p->bleedout<=0){ p->downed=false; p->dead=true; continue; }
-      if(PL[o].active&&!PL[o].dead&&!PL[o].downed && v3distXZ(PL[o].pos,p->pos)<2.5f && padDown(o,PB_L2)){
-        p->reviveProg+=dt/3.0f;
-        if(p->reviveProg>=1.0f){
-          p->downed=false; p->hp=p->maxHp*0.5f; p->reviveProg=0;
-          Burst(p->pos,RGBA(120,255,160,255),30,5);
-          SFX_Play(SFX_REVIVE);
+void SpawnParticle(Vec3 pos, Vec3 vel, u32 color, float life, float size, u8 type) {
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+        if (!g_particles[i].active) {
+            g_particles[i].pos = pos;
+            g_particles[i].vel = vel;
+            g_particles[i].color = color;
+            g_particles[i].life = life;
+            g_particles[i].max_life = life;
+            g_particles[i].size = size;
+            g_particles[i].type = type;
+            g_particles[i].active = 1;
+            return;
         }
-      } else p->reviveProg=clampf(p->reviveProg-dt*0.5f,0,1);
-      continue;
     }
-
-    p->camYaw-=P[i].rx*2.6f*dt;
-    p->camPitch=clampf(p->camPitch+P[i].ry*1.6f*dt,-0.45f,0.55f);
-
-    if(padHit(i,PB_R1)){
-      if(p->lockIdx>=0) p->lockIdx=-1;
-      else p->lockIdx=EnemyNearest(p->pos,26.0f);
-    }
-    if(p->lockIdx>=0 && !EnemyValid(p->lockIdx)) p->lockIdx=-1;
-
-    if(padHit(i,PB_UP)||padHit(i,PB_DOWN)){
-      int dir=padHit(i,PB_DOWN)?1:-1;
-      for(int k=0;k<AB_COUNT;k++){
-        p->curAbility=(p->curAbility+dir+AB_COUNT)%AB_COUNT;
-        if(p->abilities&(1<<p->curAbility)) break;
-      }
-    }
-    if(padHit(i,PB_R2)) UseAbility(i);
-
-    f32 ix=P[i].lx, iz=P[i].ly;
-    f32 cs=cosf(p->camYaw), sn=sinf(p->camYaw);
-    V3 wish=v3(ix*cs-iz*sn,0,ix*sn+iz*cs);
-    f32 wl=v3len(wish);
-    if(wl>1){ wish=v3scale(wish,1.0f/wl); wl=1; }
-    p->moving=wl;
-    p->guarding=padDown(i,PB_L1)&&p->onGround&&p->atkType==ATK_NONE&&p->dodgeT<=0;
-    f32 spd=6.5f; if(p->guarding) spd=2.4f; if(p->atkType!=ATK_NONE) spd*=0.35f;
-
-    p->dodgeCD-=dt;
-    if(padHit(i,PB_CIRCLE)&&p->dodgeCD<=0&&p->dodgeT<=0){
-      p->dodgeT=0.32f; p->dodgeCD=0.55f; p->dashDmg=false;
-      p->dodgeDir=wl>0.1f? v3norm(wish): fwdFromYaw(p->yaw);
-      SFX_Play(SFX_DODGE);
-    }
-    if(p->dodgeT>0){
-      p->dodgeT-=dt; wish=v3scale(p->dodgeDir,11.0f/6.5f); wl=1;
-      if(p->dashDmg && p->dodgeT<0.12f){
-        p->dashDmg=false;
-        EnemiesDamageInArc(p->pos,p->yaw,2.6f,-2.0f,PlayerDmg(i,18),i,6.0f);
-      }
-    }
-
-    p->atkCD-=dt;
-    if(p->atkType==ATK_NONE && p->atkCD<=0 && !p->guarding && p->dodgeT<=0){
-      if(padHit(i,PB_SQUARE)){
-        p->atkType=ATK_LIGHT; p->combo=(p->combo+1)%3;
-        p->atkDur=0.30f+(p->combo==2?0.08f:0); p->atkT=p->atkDur; p->atkHitDone=false;
-        SFX_Play(SFX_SWING);
-      } else if(padHit(i,PB_TRIANGLE)){
-        p->atkType=ATK_HEAVY; p->atkT=p->atkDur=0.55f; p->atkHitDone=false;
-        SFX_Play(SFX_SWING);
-      }
-    }
-    if(p->atkType!=ATK_NONE){
-      p->atkT-=dt; f32 prog=1.0f-p->atkT/p->atkDur;
-      if(!p->atkHitDone && prog>0.5f){
-        p->atkHitDone=true;
-        f32 dmg=0,range=2.3f,cosA=0.3f,knock=3.0f;
-        if(p->atkType==ATK_LIGHT){ dmg=PlayerDmg(i,12)*(1.0f+0.15f*p->combo); }
-        else if(p->atkType==ATK_HEAVY){ dmg=PlayerDmg(i,30); range=2.7f; cosA=0.5f; knock=7.0f; }
-        else { dmg=PlayerDmg(i,25); range=3.0f; cosA=-2.0f; knock=6.0f; }
-        int hits=EnemiesDamageInArc(p->pos,p->yaw,range,cosA,dmg,i,knock);
-        p->energy=clampf(p->energy+hits*4.0f,0,100);
-      }
-      if(p->atkT<=0){ p->atkType=ATK_NONE; p->atkCD=(p->atkType==ATK_HEAVY)?0.25f:0.08f; }
-    }
-
-    if(p->lockIdx>=0){
-      V3 tp=EnemyPos(p->lockIdx);
-      f32 ty=atan2f(tp.x-p->pos.x,tp.z-p->pos.z);
-      p->yaw=angleLerp(p->yaw,ty,1.0f-expf(-14*dt));
-      p->camYaw=angleLerp(p->camYaw,ty+PI,1.0f-expf(-3*dt));
-    } else if(wl>0.1f) p->yaw=angleLerp(p->yaw,atan2f(wish.x,wish.z),1.0f-expf(-12*dt));
-
-    p->vel.x=lerpf(p->vel.x,wish.x*spd,1.0f-expf(-10*dt));
-    p->vel.z=lerpf(p->vel.z,wish.z*spd,1.0f-expf(-10*dt));
-    p->vel.y-=22.0f*dt;
-    if(padHit(i,PB_CROSS)&&p->onGround){ p->vel.y=9.5f; p->onGround=false; }
-    V3 np=v3add(p->pos,v3scale(p->vel,dt));
-    if(!SolidAt(v3(np.x,p->pos.y+0.5f,p->pos.z),0.45f)) p->pos.x=np.x; else p->vel.x=0;
-    if(!SolidAt(v3(p->pos.x,p->pos.y+0.5f,np.z),0.45f)) p->pos.z=np.z; else p->vel.z=0;
-    p->pos.y=np.y;
-    if(p->pos.y<=0){ p->pos.y=0; p->vel.y=0; p->onGround=true; } else p->onGround=false;
-    if(p->pos.y<-15){ p->pos=LevelSpawnPoint(i); p->vel=v3(0,0,0); PlayerDamage(i,10,p->pos); }
-    p->animT+=dt*(1.0f+p->moving*7.0f);
-    p->energy=clampf(p->energy+2.0f*dt,0,100);
-  }
 }
 
-void PlayerCamera(int i,V3* eye,V3* at){
-  struct Player* p=&PL[i];
-  f32 cp=cosf(p->camPitch), sp=sinf(p->camPitch);
-  f32 d=CFG.camDist*(CFG.lowDetail?0.9f:1.0f);
-  *eye=v3(p->pos.x - sinf(p->camYaw)*d*cp, p->pos.y + CFG.camHeight + sp*d*0.6f,
-          p->pos.z - cosf(p->camYaw)*d*cp);
-  if(eye->y<0.6f) eye->y=0.6f;
-  *at=v3(p->pos.x,p->pos.y+1.6f,p->pos.z);
-}
-
-static void DrawLimbBox(V3 c,V3 sz,f32 yaw,u32 col,f32 hurt){
-  DrawBoxRot(c,sz,yaw, hurt>0? MixCol(col,0xFFFFFFFF,0.6f):col);
-}
-void DrawPlayers(void){
-  for(int i=0;i<2;i++){
-    struct Player* p=&PL[i];
-    if(!p->active||p->dead) continue;
-    f32 s=p->scale, hurt=p->hurtFlash;
-    DrawGroundQuadA(v3(p->pos.x,0.02f,p->pos.z),1.6f*s,1.6f*s,RGBA(0,0,0,90));
-    if(p->downed){
-      DrawBoxRot(v3(p->pos.x,0.35f,p->pos.z),v3(0.9f*s,0.5f,1.8f*s),p->yaw,p->colBody);
-      DrawBoxRot(v3add(p->pos,v3scale(fwdFromYaw(p->yaw),1.1f*s)),v3(0.6f,0.5f,0.6f),p->yaw,p->colSkin);
-      continue;
+void Particles_Burst(Vec3 pos, u32 color, int count, float speed, u8 type) {
+    for (int i = 0; i < count; i++) {
+        float theta = ((float)(rand() % 360)) * (PI / 180.0f);
+        float phi   = ((float)(rand() % 180) - 90.0f) * (PI / 180.0f);
+        float spd   = speed * (0.4f + 0.6f * ((float)(rand() % 100) / 100.0f));
+        Vec3 vel = {
+            cosf(phi) * cosf(theta) * spd,
+            sinf(phi) * spd + 1.5f,
+            cosf(phi) * sinf(theta) * spd
+        };
+        SpawnParticle(pos, vel, color, 0.4f + 0.5f * ((float)(rand() % 100) / 100.0f), 0.15f, type);
     }
-    f32 sw=sinf(p->animT)*0.45f*p->moving;
-    f32 lean=p->dodgeT>0?0.35f:0.0f;
-    V3 base=p->pos;
-    DrawLimbBox(v3add(base,v3(-0.22f*s,0.55f*s,sw*0.4f)),v3(0.28f*s,1.1f*s,0.3f*s),p->yaw,p->colBody,hurt);
-    DrawLimbBox(v3add(base,v3( 0.22f*s,0.55f*s,-sw*0.4f)),v3(0.28f*s,1.1f*s,0.3f*s),p->yaw,p->colBody,hurt);
-    V3 torso=v3add(base,v3(0,1.55f*s,lean));
-    DrawLimbBox(torso,v3(0.85f*s,0.95f*s,0.5f*s),p->yaw,p->colBody,hurt);
-    DrawLimbBox(v3add(torso,v3(0,-0.1f,0)),v3(0.9f*s,0.18f,0.55f*s),p->yaw,p->colTrim,hurt);
-    V3 head=v3add(base,v3(0,2.35f*s,lean*1.4f));
-    DrawLimbBox(head,v3(0.5f,0.5f,0.5f),p->yaw,p->colSkin,hurt);
-    if(p->helmet==1) DrawLimbBox(v3add(head,v3(0,0.18f,0)),v3(0.56f,0.3f,0.56f),p->yaw,p->colTrim,hurt);
-    if(p->helmet==2){
-      DrawLimbBox(v3add(head,v3(-0.3f,0.35f,0)),v3(0.12f,0.4f,0.12f),p->yaw+0.4f,p->colTrim,hurt);
-      DrawLimbBox(v3add(head,v3( 0.3f,0.35f,0)),v3(0.12f,0.4f,0.12f),p->yaw-0.4f,p->colTrim,hurt);
-    }
-    if(p->helmet==3) DrawLimbBox(v3add(head,v3(0,0.42f,-0.1f)),v3(0.14f,0.35f,0.4f),p->yaw,p->colPlume,hurt);
-
-    f32 armA=sw*0.6f;
-    if(p->atkType!=ATK_NONE){
-      f32 prog=1.0f-p->atkT/p->atkDur;
-      armA=(p->atkType==ATK_SPIN)? prog*6.0f : lerpf(1.8f,-1.4f,prog);
-    }
-    if(p->guarding) armA=1.2f;
-    V3 sh=v3add(base,v3(0.55f*s,1.9f*s,0));
-    V3 hand=v3add(sh,v3(sinf(p->yaw)*0.3f,-0.4f+sinf(armA)*0.2f,cosf(p->yaw)*0.3f));
-    DrawLimbBox(hand,v3(0.24f*s,0.85f*s,0.24f*s),p->yaw,p->colBody,hurt);
-    V3 tip=v3add(hand,v3(sinf(p->yaw+armA*0.3f)*0.2f,0.9f+sinf(armA)*0.6f,cosf(p->yaw+armA*0.3f)*0.2f));
-    DrawLimbBox(v3scale(v3add(hand,tip),0.5f),v3(0.1f,1.7f,0.22f),p->yaw,p->colTrim,hurt);
-    V3 shL=v3add(base,v3(-0.55f*s,1.9f*s,-sw*0.3f));
-    DrawLimbBox(shL,v3(0.24f*s,0.85f*s,0.24f*s),p->yaw,p->colBody,hurt);
-    if(p->guarding) DrawLimbBox(v3add(base,v3scale(fwdFromYaw(p->yaw),0.7f)),v3(0.9f*s,1.2f*s,0.15f),p->yaw,p->colTrim,hurt);
-    if(p->lockIdx>=0){
-      V3 tp=EnemyPos(p->lockIdx);
-      DrawBoxRot(v3(tp.x,tp.y+2.6f,tp.z),v3(0.3f,0.3f,0.3f),G.timeOfDay*40.0f,RGBA(255,60,60,255));
-    }
-  }
-}
-//=====================================================================
-// CHUNK 4/5: Projectiles, Enemy AI, Wave Director & 6 World Bosses
-//=====================================================================
-struct Projectile{
-  bool active; V3 pos,vel; f32 radius,dmg; int owner; u32 col; f32 life;
-};
-static struct Projectile PROJS[MAX_PROJECTILES];
-
-void SpawnProj(V3 p,V3 v,f32 r,f32 dmg,int owner,u32 col,f32 life){
-  for(int i=0;i<MAX_PROJECTILES;i++){
-    if(!PROJS[i].active){
-      PROJS[i]=(struct Projectile){true,p,v,r,dmg,owner,col,life};
-      return;
-    }
-  }
 }
 
-enum EState{ ES_IDLE=0, ES_CHASE, ES_WINDUP, ES_ATTACK, ES_STUN, ES_DEAD };
-struct Enemy{
-  bool active; int cls,variant;
-  V3 pos,vel; f32 yaw; f32 hp,maxHp;
-  int state; f32 stateT,attackCD,hurtFlash;
-  int targetPlayer; f32 animT,scale; u32 colBody,colTrim;
-};
-static struct Enemy ENS[MAX_ENEMIES];
-
-static struct {
-  int totalRounds,curRound;
-  f32 spawnTimer;
-  int enemiesToSpawn,enemiesSpawned;
-  bool roundActive,levelCleared;
-  V3 spawnPoints[MAX_WAYPOINTS];
-  int spawnPointCount;
-} WAVE;
-
-void ClearEnemies(void){
-  memset(ENS,0,sizeof(ENS));
-  memset(PROJS,0,sizeof(PROJS));
-}
-int EnemiesAlive(void){
-  int c=0;
-  for(int i=0;i<MAX_ENEMIES;i++) if(ENS[i].active && ENS[i].hp>0) c++;
-  return c;
-}
-
-enum BossState{ BS_SPAWN=0, BS_IDLE, BS_MELEE, BS_CHARGE, BS_SLAM, BS_SPECIAL, BS_DEAD };
-struct Boss{
-  bool active; int bossId;
-  V3 pos,vel; f32 yaw; f32 hp,maxHp;
-  int state; f32 stateT,cooldown; int phase; f32 hurtFlash;
-  f32 attackSubTimer; int attackStep;
-  f32 scale; u32 colPrimary,colSecondary; const char* name;
-};
-static struct Boss BOSS;
-
-static const char* BOSS_NAMES[7]={
-  "RUIN GOLEM OF THE FORGOTTEN", "FROST WYRM CHILLCLAW",
-  "PYROCLAST THE MAGMA LORD",    "MORBIDA THE HOLLOW WITCH",
-  "COLOSSUS OF LOST EMPIRES",   "MALIKOR THE INFERNAL EMPEROR",
-  "THE PRIMEVAL SHADOW"
-};
-
-V3 BossGetPos(void){ return BOSS.active? BOSS.pos : v3(0,-999,0); }
-bool BossIsAlive(void){ return BOSS.active && BOSS.hp>0; }
-f32 BossHpRatio(void){ return (BOSS.active && BOSS.maxHp>0)? (BOSS.hp/BOSS.maxHp):0; }
-const char* BossGetName(void){ return BOSS.name? BOSS.name:"BOSS"; }
-
-int EnemyNearest(V3 p,f32 maxd){
-  int best=-1; f32 bd=maxd;
-  for(int i=0;i<MAX_ENEMIES;i++){
-    if(!ENS[i].active || ENS[i].hp<=0) continue;
-    f32 d=v3distXZ(p,ENS[i].pos);
-    if(d<bd){ bd=d; best=i; }
-  }
-  if(G.bossActive>0 && BossIsAlive()){
-    f32 d=v3distXZ(p,BOSS.pos);
-    if(d<bd) best=1000;
-  }
-  return best;
-}
-V3 EnemyPos(int idx){
-  if(idx==1000) return BossGetPos();
-  if(idx>=0 && idx<MAX_ENEMIES && ENS[idx].active) return ENS[idx].pos;
-  return v3(0,-999,0);
-}
-int EnemyValid(int idx){
-  if(idx==1000) return BossIsAlive()?1:0;
-  if(idx>=0 && idx<MAX_ENEMIES && ENS[idx].active && ENS[idx].hp>0) return 1;
-  return 0;
-}
-
-void SpawnEnemy(int cls,int variant,V3 pos){
-  for(int i=0;i<MAX_ENEMIES;i++){
-    if(ENS[i].active) continue;
-    struct Enemy* e=&ENS[i];
-    memset(e,0,sizeof(struct Enemy));
-    e->active=true; e->cls=cls; e->variant=variant;
-    e->pos=pos; e->yaw=rngRange(0,2*PI);
-    e->targetPlayer=rngInt(0,1);
-    f32 d=DiffScale();
-    switch(cls){
-      case EC_NORMAL:   e->maxHp=40.0f*d;  e->scale=1.00f; e->colBody=0x6E645AFF; e->colTrim=0xA03228FF; break;
-      case EC_FAST:     e->maxHp=25.0f*d;  e->scale=0.85f; e->colBody=0x823232FF; e->colTrim=0xDCB43CFF; break;
-      case EC_HEAVY:    e->maxHp=110.0f*d; e->scale=1.45f; e->colBody=0x3C414BFF; e->colTrim=0xB48C28FF; break;
-      case EC_RANGED:   e->maxHp=30.0f*d;  e->scale=0.92f; e->colBody=0x465A4BFF; e->colTrim=0x8CC85AFF; break;
-      case EC_ELITE:    e->maxHp=180.0f*d; e->scale=1.30f; e->colBody=0x282837FF; e->colTrim=0xDC3C3CFF; break;
-      case EC_MINIBOSS: e->maxHp=350.0f*d; e->scale=1.80f; e->colBody=0x5A1E1EFF; e->colTrim=0xFFB41EFF; break;
-    }
-    e->hp=e->maxHp;
-    Burst(pos,RGBA(150,150,150,200),12,3.0f);
-    return;
-  }
-}
-
-bool BossTakeDamage(V3 from,f32 range,f32 dmg,int pl){
-  if(!BOSS.active||BOSS.hp<=0) return false;
-  if(v3distXZ(from,BOSS.pos) > range+BOSS.scale*1.2f) return false;
-  BOSS.hp-=dmg; BOSS.hurtFlash=0.18f;
-  Burst(BOSS.pos,BOSS.colSecondary,16,6.0f);
-  f32 r=BOSS.hp/BOSS.maxHp;
-  if(BOSS.phase==1 && r<=0.66f){ BOSS.phase=2; Burst(BOSS.pos,0xFFFFFFFF,50,12.0f); SFX_Play(SFX_LEVELUP); }
-  else if(BOSS.phase==2 && r<=0.33f){ BOSS.phase=3; Burst(BOSS.pos,0xFF3232FF,80,15.0f); SFX_Play(SFX_LEVELUP); }
-  if(BOSS.hp<=0){
-    BOSS.hp=0; BOSS.state=BS_DEAD; BOSS.stateT=3.0f;
-    PlayerAddXP(pl,1200*(BOSS.bossId+1));
-    if(CFG.players==2) PlayerAddXP(pl^1,600*(BOSS.bossId+1));
-    Burst(BOSS.pos,0xFFDC32FF,120,18.0f);
-  }
-  return true;
-}
-
-int EnemiesDamageInArc(V3 from,f32 yaw,f32 range,f32 cosArc,f32 dmg,int pl,f32 knock){
-  int hits=0; V3 fwd=fwdFromYaw(yaw);
-  for(int i=0;i<MAX_ENEMIES;i++){
-    struct Enemy* e=&ENS[i];
-    if(!e->active||e->hp<=0) continue;
-    f32 d=v3distXZ(from,e->pos);
-    if(d>range+e->scale*0.5f) continue;
-    V3 toE=v3norm(v3sub(e->pos,from));
-    if(cosArc>-1.5f && v3dot(fwd,toE)<cosArc) continue;
-    e->hp-=dmg; e->hurtFlash=0.22f; e->state=ES_STUN; e->stateT=0.18f;
-    V3 kd=v3scale(toE,knock); e->vel.x=kd.x; e->vel.z=kd.z;
-    Burst(e->pos,0xDC2828FF,12,5.0f); SFX_Play(SFX_HIT); hits++;
-    if(e->hp<=0){
-      e->hp=0; e->state=ES_DEAD; e->active=false;
-      int xp=(e->cls+1)*35;
-      PlayerAddXP(pl,xp);
-      if(CFG.players==2) PlayerAddXP(pl^1,xp/2);
-      if(rngF()<0.35f) SpawnPickup(rngInt(0,3),e->pos);
-      Burst(e->pos,0xB41414FF,24,6.0f);
-    }
-  }
-  if(G.bossActive>0 && BossTakeDamage(from,range,dmg,pl)) hits++;
-  return hits;
-}
-
-static int PickTarget(V3 pos){
-  int p0=PlayerAlive(0)?0:-1;
-  int p1=(CFG.players==2 && PlayerAlive(1))?1:-1;
-  if(p0>=0 && p1>=0) return (v3distXZ(pos,PlayerPos(0)) < v3distXZ(pos,PlayerPos(1)))? 0 : 1;
-  return (p0>=0)? p0 : ((p1>=0)? p1 : 0);
-}
-
-void UpdateEnemies(f32 dt){
-  for(int i=0;i<MAX_PROJECTILES;i++){
-    struct Projectile* pj=&PROJS[i];
-    if(!pj->active) continue;
-    pj->pos=v3add(pj->pos,v3scale(pj->vel,dt));
-    pj->life-=dt;
-    if(pj->life<=0 || SolidAt(pj->pos,pj->radius)){
-      Burst(pj->pos,pj->col,8,3.0f); pj->active=false; continue;
-    }
-    if(pj->owner>=2){
-      for(int p=0;p<2;p++){
-        if(PlayerAlive(p) && v3dist(pj->pos,PlayerPos(p)) < pj->radius+0.6f){
-          PlayerDamage(p,pj->dmg,pj->pos);
-          Burst(pj->pos,pj->col,14,4.0f); pj->active=false; break;
+void Particles_Update(float dt, int weather_type) {
+    // Ambient weather spawning
+    if (rand() % 3 == 0) {
+        Vec3 wpos = {
+            ((float)(rand() % 100) - 50.0f),
+            18.0f,
+            ((float)(rand() % 100) - 50.0f)
+        };
+        if (weather_type == 1) { // Snow (World 2: Frozen Kingdom)
+            SpawnParticle(wpos, (Vec3){0.5f, -2.5f, 0.2f}, 0xFFFFFFFF, 6.0f, 0.18f, PART_SNOW);
+        } else if (weather_type == 2) { // Embers (World 3 & 6: Burning / Devil)
+            Vec3 epos = { wpos.x, 0.2f, wpos.z };
+            SpawnParticle(epos, (Vec3){0.2f, 1.8f + (float)(rand()%100)*0.01f, 0.1f}, 0xFFFF5500, 4.0f, 0.15f, PART_EMBER);
+        } else if (weather_type == 3) { // Rain / Blood rain (Haunted Forest / Devil)
+            SpawnParticle(wpos, (Vec3){-0.5f, -14.0f, -0.5f}, 0xFF5588CC, 1.5f, 0.12f, PART_RAIN);
         }
-      }
     }
-  }
 
-  for(int i=0;i<MAX_ENEMIES;i++){
-    struct Enemy* e=&ENS[i];
-    if(!e->active||e->hp<=0) continue;
-    if(e->hurtFlash>0) e->hurtFlash-=dt;
-    e->attackCD-=dt;
-    e->targetPlayer=PickTarget(e->pos);
-    V3 tpos=PlayerPos(e->targetPlayer);
-    f32 dist=v3distXZ(e->pos,tpos);
-    V3 dir=v3norm(v3sub(tpos,e->pos));
-    e->yaw=angleLerp(e->yaw,atan2f(dir.x,dir.z),1.0f-expf(-8*dt));
-    f32 spd=3.8f;
-    if(e->cls==EC_FAST) spd=6.8f; else if(e->cls==EC_HEAVY) spd=2.4f;
-    else if(e->cls==EC_ELITE) spd=4.5f; else if(e->cls==EC_MINIBOSS) spd=3.2f;
-    f32 atkRange=(e->cls==EC_RANGED)? 14.0f : (e->scale*1.4f);
-
-    if(e->state==ES_IDLE || e->state==ES_CHASE){
-      if(dist > atkRange*0.85f){
-        e->vel.x=lerpf(e->vel.x,dir.x*spd,1.0f-expf(-6*dt));
-        e->vel.z=lerpf(e->vel.z,dir.z*spd,1.0f-expf(-6*dt));
-        e->animT+=dt*spd*2.0f;
-      } else {
-        e->vel.x*=0.5f; e->vel.z*=0.5f;
-        if(e->attackCD<=0){
-          e->state=ES_WINDUP;
-          e->stateT=(e->cls==EC_FAST)? 0.22f : ((e->cls==EC_HEAVY)? 0.65f : 0.4f);
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+        if (!g_particles[i].active) continue;
+        
+        g_particles[i].pos.x += g_particles[i].vel.x * dt;
+        g_particles[i].pos.y += g_particles[i].vel.y * dt;
+        g_particles[i].pos.z += g_particles[i].vel.z * dt;
+        
+        if (g_particles[i].type == PART_SPARK || g_particles[i].type == PART_BLOOD) {
+            g_particles[i].vel.y -= 9.8f * dt; // Gravity
+            if (g_particles[i].pos.y < 0.0f) {
+                g_particles[i].pos.y = 0.0f;
+                g_particles[i].vel.x *= 0.6f;
+                g_particles[i].vel.z *= 0.6f;
+            }
         }
-      }
-    } else if(e->state==ES_WINDUP){
-      e->stateT-=dt;
-      if(e->stateT<=0){
-        e->state=ES_ATTACK; e->stateT=0.25f;
-        if(e->cls==EC_RANGED){
-          V3 sp=v3add(e->pos,v3(0,1.2f,0));
-          V3 pv=v3scale(v3norm(v3sub(v3add(tpos,v3(0,1.0f,0)),sp)),16.0f);
-          SpawnProj(sp,pv,0.3f,14.0f*DiffScale(),2,0x78F03CFF,3.0f);
+        
+        g_particles[i].life -= dt;
+        if (g_particles[i].life <= 0.0f) {
+            g_particles[i].active = 0;
+        }
+    }
+}
+
+void Particles_Draw(const Mat4* vp) {
+    for (int i = 0; i < MAX_PARTICLES; i++) {
+        if (!g_particles[i].active) continue;
+        DrawBox3D(vp, g_particles[i].pos, 
+                  (Vec3){g_particles[i].size, g_particles[i].size, g_particles[i].size}, 
+                  g_particles[i].color);
+    }
+}
+
+// ============================================================================
+// PLAYER DATA & PROGRESSION SYSTEM
+// ============================================================================
+#define ABILITY_DASH   0
+#define ABILITY_SPIN   1
+#define ABILITY_QUAKE  2
+#define ABILITY_HEAL   3
+
+struct Player {
+    int   id;            // 0 = Brother 1 (Solaris), 1 = Brother 2 (Ignis)
+    Vec3  pos;
+    Vec3  vel;
+    float rot_y;
+    
+    float hp;
+    float max_hp;
+    float energy;
+    float max_energy;
+    
+    int   level;
+    int   xp;
+    int   xp_next;
+    int   gold;
+    
+    // Stats
+    float attack_power;
+    float defense;
+    float speed;
+    
+    // Combat state
+    int   is_attacking;
+    float attack_timer;
+    int   combo_step;
+    float combo_window;
+    
+    // Ability Cooldowns (in seconds)
+    float cd_dash;
+    float cd_spin;
+    float cd_quake;
+    float cd_heal;
+    
+    // Status
+    int   is_downed;
+    float bleedout_timer;
+    int   is_dead;
+    float invuln_timer;
+    float revive_progress; // Used when brother is reviving them
+    int   is_reviving_other;
+    
+    // Visual armor evolution tier (0 = Novice, 1 = Knight, 2 = Champion, 3 = Demigod)
+    int   armor_tier;
+};
+
+static Player g_players[2];
+static int    g_num_players = 1; // 1 = Single Player, 2 = Split-Screen Co-Op
+
+void Player_Init(Player* p, int id) {
+    memset(p, 0, sizeof(Player));
+    p->id         = id;
+    p->pos        = (Vec3){ (id == 0) ? -2.0f : 2.0f, 0.0f, 0.0f };
+    p->rot_y      = 0.0f;
+    
+    p->level      = 1;
+    p->xp         = 0;
+    p->xp_next    = 100;
+    p->gold       = 0;
+    
+    p->max_hp     = 100.0f;
+    p->hp         = p->max_hp;
+    p->max_energy = 100.0f;
+    p->energy     = p->max_energy;
+    
+    p->attack_power = 25.0f;
+    p->defense      = 5.0f;
+    p->speed        = 7.0f;
+    p->armor_tier   = 0;
+}
+
+void Player_AddXP(Player* p, int amount) {
+    p->xp += amount;
+    while (p->xp >= p->xp_next) {
+        p->xp -= p->xp_next;
+        p->level++;
+        p->xp_next = (int)((float)p->xp_next * 1.45f);
+        
+        // Stat upgrades upon level up
+        p->max_hp       += 20.0f;
+        p->hp            = p->max_hp;
+        p->max_energy   += 10.0f;
+        p->energy        = p->max_energy;
+        p->attack_power += 6.0f;
+        p->defense      += 2.0f;
+        p->speed        += 0.2f;
+        
+        // Armor tier unlocks
+        if (p->level >= 15)      p->armor_tier = 3;
+        else if (p->level >= 10) p->armor_tier = 2;
+        else if (p->level >= 5)  p->armor_tier = 1;
+        
+        // Level-up burst VFX
+        Particles_Burst(p->pos, 0xFFFFFF00, 30, 4.0f, PART_MAGIC);
+    }
+}
+
+void Player_TakeDamage(Player* p, float damage) {
+    if (p->invuln_timer > 0.0f || p->is_downed || p->is_dead) return;
+    
+    float actual_dmg = damage * (100.0f / (100.0f + p->defense));
+    if (actual_dmg < 1.0f) actual_dmg = 1.0f;
+    
+    p->hp -= actual_dmg;
+    p->invuln_timer = 0.5f;
+    
+    Particles_Burst(p->pos, 0xFFFF2222, 12, 3.0f, PART_BLOOD);
+    
+    if (p->hp <= 0.0f) {
+        p->hp = 0.0f;
+        p->is_downed = 1;
+        p->bleedout_timer = 20.0f; // 20 seconds to revive brother
+        p->revive_progress = 0.0f;
+        if (g_num_players == 1) {
+            p->is_dead = 1; // Instant death in single player
+        }
+    }
+}
+
+// ============================================================================
+// PLAYER CONTROLLER & ABILITIES
+// ============================================================================
+void Player_Update(Player* p, const PadState* pad, float dt) {
+    // Cooldown decrements
+    if (p->cd_dash > 0.0f)  p->cd_dash -= dt;
+    if (p->cd_spin > 0.0f)  p->cd_spin -= dt;
+    if (p->cd_quake > 0.0f) p->cd_quake -= dt;
+    if (p->cd_heal > 0.0f)  p->cd_heal -= dt;
+    if (p->invuln_timer > 0.0f) p->invuln_timer -= dt;
+    
+    // Natural energy regeneration
+    if (p->energy < p->max_energy) {
+        p->energy += 12.0f * dt;
+        if (p->energy > p->max_energy) p->energy = p->max_energy;
+    }
+    
+    // Handle Downed state
+    if (p->is_downed) {
+        p->bleedout_timer -= dt;
+        if (p->bleedout_timer <= 0.0f) {
+            p->is_downed = 0;
+            p->is_dead = 1;
+        }
+        return;
+    }
+    if (p->is_dead) return;
+
+    // Movement calculation
+    float move_x = pad->stick_lx;
+    float move_z = pad->stick_ly;
+    float mag = sqrtf(move_x * move_x + move_z * move_z);
+    
+    if (mag > 0.15f) {
+        float norm_x = move_x / mag;
+        float norm_z = move_z / mag;
+        p->pos.x += norm_x * p->speed * dt;
+        p->pos.z += norm_z * p->speed * dt;
+        p->rot_y = atan2f(norm_x, norm_z);
+    }
+    
+    // ------------------------------------------------------------------------
+    // Basic Attack Combo (Square)
+    // ------------------------------------------------------------------------
+    if (p->combo_window > 0.0f) p->combo_window -= dt;
+    else p->combo_step = 0;
+    
+    if (p->attack_timer > 0.0f) {
+        p->attack_timer -= dt;
+    } else if (pad->btn_pressed & PB_SQUARE) {
+        p->combo_step = (p->combo_step % 3) + 1;
+        p->attack_timer = 0.28f;
+        p->combo_window = 0.6f;
+        p->energy = (p->energy >= 5.0f) ? (p->energy - 5.0f) : 0.0f;
+        
+        // Attack Swing VFX
+        Vec3 swing_pos = {
+            p->pos.x + sinf(p->rot_y) * 1.2f,
+            p->pos.y + 0.8f,
+            p->pos.z + cosf(p->rot_y) * 1.2f
+        };
+        u32 swing_col = (p->id == 0) ? 0xFF00AAFF : 0xFFFF4400;
+        Particles_Burst(swing_pos, swing_col, 8, 2.5f, PART_SPARK);
+    }
+    
+    // ------------------------------------------------------------------------
+    // Ability 1: Dash (Cross / X)
+    // ------------------------------------------------------------------------
+    if ((pad->btn_pressed & PB_CROSS) && p->cd_dash <= 0.0f && p->energy >= 15.0f) {
+        p->energy -= 15.0f;
+        p->cd_dash = 1.2f;
+        p->invuln_timer = 0.35f;
+        p->pos.x += sinf(p->rot_y) * 4.5f;
+        p->pos.z += cosf(p->rot_y) * 4.5f;
+        Particles_Burst(p->pos, 0xFF88FFFF, 16, 2.0f, PART_MAGIC);
+    }
+    
+    // ------------------------------------------------------------------------
+    // Ability 2: Whirlwind Spin Slash (Circle)
+    // ------------------------------------------------------------------------
+    if ((pad->btn_pressed & PB_CIRCLE) && p->cd_spin <= 0.0f && p->energy >= 30.0f) {
+        p->energy -= 30.0f;
+        p->cd_spin = 3.5f;
+        p->attack_timer = 0.5f;
+        Particles_Burst(p->pos, (p->id == 0) ? 0xFF3399FF : 0xFFFF5500, 28, 4.0f, PART_SPARK);
+    }
+    
+    // ------------------------------------------------------------------------
+    // Ability 3: Earth Quake / Ground Slam (Triangle)
+    // ------------------------------------------------------------------------
+    if ((pad->btn_pressed & PB_TRIANGLE) && p->cd_quake <= 0.0f && p->energy >= 40.0f) {
+        p->energy -= 40.0f;
+        p->cd_quake = 6.0f;
+        p->attack_timer = 0.6f;
+        Vec3 ground_pos = { p->pos.x, 0.1f, p->pos.z };
+        Particles_Burst(ground_pos, 0xFFDD8822, 35, 5.0f, PART_SHOCKWAVE);
+    }
+    
+    // ------------------------------------------------------------------------
+    // Ability 4: Heal Pulse / Blessing (R1)
+    // ------------------------------------------------------------------------
+    if ((pad->btn_pressed & PB_R1) && p->cd_heal <= 0.0f && p->energy >= 50.0f) {
+        p->energy -= 50.0f;
+        p->cd_heal = 12.0f;
+        p->hp += p->max_hp * 0.40f;
+        if (p->hp > p->max_hp) p->hp = p->max_hp;
+        Particles_Burst(p->pos, 0xFF33FF55, 24, 3.5f, PART_MAGIC);
+        
+        // Co-op shared healing if partner is nearby
+        if (g_num_players > 1) {
+            int other_id = 1 - p->id;
+            Player* other = &g_players[other_id];
+            if (!other->is_dead && !other->is_downed) {
+                float dist = Vec3_Distance(p->pos, other->pos);
+                if (dist < 10.0f) {
+                    other->hp += other->max_hp * 0.25f;
+                    if (other->hp > other->max_hp) other->hp = other->max_hp;
+                    Particles_Burst(other->pos, 0xFF33FF55, 16, 2.5f, PART_MAGIC);
+                }
+            }
+        }
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Co-Op Revive System (Hold L2 near fallen brother)
+// ----------------------------------------------------------------------------
+void HandleCoopRevive(float dt, const PadState* pad0, const PadState* pad1) {
+    if (g_num_players < 2) return;
+    
+    Player* p1 = &g_players[0];
+    Player* p2 = &g_players[1];
+    
+    // P1 reviving P2
+    if (!p1->is_downed && !p1->is_dead && p2->is_downed) {
+        if ((pad0->btn_held & PB_L2) && Vec3_Distance(p1->pos, p2->pos) < 2.5f) {
+            p1->is_reviving_other = 1;
+            p2->revive_progress += dt * 0.65f; // ~1.5s to revive
+            SpawnParticle(p2->pos, (Vec3){0, 1.5f, 0}, 0xFF00FF88, 0.4f, 0.15f, PART_MAGIC);
+            if (p2->revive_progress >= 1.0f) {
+                p2->is_downed = 0;
+                p2->hp = p2->max_hp * 0.45f;
+                p2->revive_progress = 0.0f;
+                p2->invuln_timer = 2.0f;
+                Particles_Burst(p2->pos, 0xFF00FFCC, 30, 4.0f, PART_MAGIC);
+            }
         } else {
-          f32 dmg=(e->cls==EC_HEAVY)? 28.0f : ((e->cls==EC_MINIBOSS)? 35.0f : 12.0f);
-          if(dist<atkRange+0.8f && PlayerAlive(e->targetPlayer)) PlayerDamage(e->targetPlayer,dmg*DiffScale(),e->pos);
+            p1->is_reviving_other = 0;
         }
-        e->attackCD=(e->cls==EC_FAST)? 0.8f : ((e->cls==EC_HEAVY)? 1.8f : 1.2f);
-      }
-    } else if(e->state==ES_ATTACK || e->state==ES_STUN){
-      e->stateT-=dt; if(e->stateT<=0) e->state=ES_CHASE;
+    } else {
+        p1->is_reviving_other = 0;
     }
-
-    e->vel.y-=20.0f*dt;
-    V3 np=v3add(e->pos,v3scale(e->vel,dt));
-    if(!SolidAt(v3(np.x,e->pos.y+0.5f,e->pos.z),e->scale*0.4f)) e->pos.x=np.x; else e->vel.x=0;
-    if(!SolidAt(v3(e->pos.x,e->pos.y+0.5f,np.z),e->scale*0.4f)) e->pos.z=np.z; else e->vel.z=0;
-    e->pos.y=np.y;
-    if(e->pos.y<=0){ e->pos.y=0; e->vel.y=0; }
-  }
-
-  if(!WAVE.levelCleared && G.bossActive==0){
-    if(WAVE.enemiesSpawned < WAVE.enemiesToSpawn){
-      WAVE.spawnTimer-=dt;
-      if(WAVE.spawnTimer<=0 && EnemiesAlive()<12){
-        WAVE.spawnTimer=rngRange(1.0f,2.2f)/(1.0f+G.world*0.2f);
-        V3 sp=WAVE.spawnPoints[rngInt(0,WAVE.spawnPointCount-1)];
-        int cls=EC_NORMAL; f32 r=rngF();
-        if(r<0.25f) cls=EC_FAST; else if(r<0.45f) cls=EC_RANGED;
-        else if(r<0.70f) cls=EC_HEAVY; else if(r<0.88f) cls=EC_ELITE;
-        if(WAVE.curRound==WAVE.totalRounds && WAVE.enemiesSpawned==WAVE.enemiesToSpawn-1) cls=EC_MINIBOSS;
-        SpawnEnemy(cls,G.world,sp);
-        WAVE.enemiesSpawned++;
-      }
-    } else if(EnemiesAlive()==0){
-      if(WAVE.curRound < WAVE.totalRounds){
-        WAVE.curRound++; G.round=WAVE.curRound;
-        WAVE.enemiesSpawned=0;
-        WAVE.enemiesToSpawn=6 + WAVE.curRound*4 + G.world*3 + (CFG.players-1)*4;
-        WAVE.spawnTimer=1.5f; SFX_Play(SFX_LEVELUP);
-      } else WAVE.levelCleared=true;
+    
+    // P2 reviving P1
+    if (!p2->is_downed && !p2->is_dead && p1->is_downed) {
+        if ((pad1->btn_held & PB_L2) && Vec3_Distance(p2->pos, p1->pos) < 2.5f) {
+            p2->is_reviving_other = 1;
+            p1->revive_progress += dt * 0.65f;
+            SpawnParticle(p1->pos, (Vec3){0, 1.5f, 0}, 0xFF00FF88, 0.4f, 0.15f, PART_MAGIC);
+            if (p1->revive_progress >= 1.0f) {
+                p1->is_downed = 0;
+                p1->hp = p1->max_hp * 0.45f;
+                p1->revive_progress = 0.0f;
+                p1->invuln_timer = 2.0f;
+                Particles_Burst(p1->pos, 0xFF00FFCC, 30, 4.0f, PART_MAGIC);
+            }
+        } else {
+            p2->is_reviving_other = 0;
+        }
+    } else {
+        p2->is_reviving_other = 0;
     }
-  }
 }
 
-void SpawnBoss(int bossId,V3 pos){
-  memset(&BOSS,0,sizeof(BOSS));
-  BOSS.active=true; BOSS.bossId=bossId; BOSS.pos=pos;
-  BOSS.state=BS_SPAWN; BOSS.stateT=2.0f; BOSS.phase=1;
-  BOSS.name=BOSS_NAMES[bossId<7?bossId:0];
-  f32 d=DiffScale()*1.3f;
-  BOSS.maxHp=(800.0f + bossId*350.0f)*d; BOSS.hp=BOSS.maxHp;
-  BOSS.scale=2.2f + bossId*0.25f;
-  switch(bossId){
-    case 0: BOSS.colPrimary=0x5A5F69FF; BOSS.colSecondary=0xD2A032FF; break;
-    case 1: BOSS.colPrimary=0x82C8F0FF; BOSS.colSecondary=0xF0FAFFFF; break;
-    case 2: BOSS.colPrimary=0xA02814FF; BOSS.colSecondary=0xFF8C14FF; break;
-    case 3: BOSS.colPrimary=0x2D462DFF; BOSS.colSecondary=0xA050F0FF; break;
-    case 4: BOSS.colPrimary=0xB4A06EFF; BOSS.colSecondary=0x50DCF0FF; break;
-    default:BOSS.colPrimary=0x280F14FF; BOSS.colSecondary=0xFF1E1EFF; break;
-  }
-  G.bossActive=bossId+1;
-  Burst(pos,BOSS.colSecondary,60,10.0f);
-}
-
-void UpdateBoss(f32 dt){
-  if(!BOSS.active) return;
-  if(BOSS.hurtFlash>0) BOSS.hurtFlash-=dt;
-  if(BOSS.state==BS_DEAD){
-    BOSS.stateT-=dt;
-    if(BOSS.stateT<=0){ BOSS.active=false; G.bossActive=0; WAVE.levelCleared=true; }
-    return;
-  }
-  int target=PickTarget(BOSS.pos);
-  V3 tpos=PlayerPos(target);
-  f32 dist=v3distXZ(BOSS.pos,tpos);
-  V3 toP=v3norm(v3sub(tpos,BOSS.pos));
-  BOSS.yaw=angleLerp(BOSS.yaw,atan2f(toP.x,toP.z),1.0f-expf(-5*dt));
-  BOSS.cooldown-=dt;
-
-  if(BOSS.state==BS_SPAWN){
-    BOSS.stateT-=dt; if(BOSS.stateT<=0) BOSS.state=BS_IDLE;
-  } else if(BOSS.state==BS_IDLE){
-    if(dist>8.0f){
-      BOSS.vel.x=lerpf(BOSS.vel.x,toP.x*4.5f*BOSS.phase,1.0f-expf(-4*dt));
-      BOSS.vel.z=lerpf(BOSS.vel.z,toP.z*4.5f*BOSS.phase,1.0f-expf(-4*dt));
-    } else { BOSS.vel.x*=0.8f; BOSS.vel.z*=0.8f; }
-    if(BOSS.cooldown<=0){
-      f32 roll=rngF();
-      if(dist<6.0f && roll<0.4f){ BOSS.state=BS_MELEE; BOSS.stateT=0.8f; }
-      else if(roll<0.75f){ BOSS.state=BS_SLAM; BOSS.stateT=1.1f; BOSS.vel.y=12.0f; }
-      else { BOSS.state=BS_SPECIAL; BOSS.stateT=2.2f; BOSS.attackStep=0; BOSS.attackSubTimer=0; }
+// ============================================================================
+// PROCEDURAL 3D CHARACTER RENDERING
+// ============================================================================
+void DrawPlayer(const Mat4* vp, const Player* p) {
+    if (p->is_dead) return;
+    
+    // Visual flash during invulnerability
+    if (p->invuln_timer > 0.0f && (((int)(p->invuln_timer * 20.0f)) % 2 == 0)) {
+        return;
     }
-  } else if(BOSS.state==BS_MELEE){
-    BOSS.stateT-=dt;
-    if(BOSS.stateT<0.3f && BOSS.stateT+dt>=0.3f && dist<6.5f && PlayerAlive(target))
-      PlayerDamage(target,35.0f*DiffScale(),BOSS.pos);
-    if(BOSS.stateT<=0){ BOSS.state=BS_IDLE; BOSS.cooldown=1.2f/BOSS.phase; }
-  } else if(BOSS.state==BS_SLAM){
-    BOSS.stateT-=dt;
-    if(BOSS.pos.y<=0 && BOSS.vel.y<=0){
-      for(int p=0;p<2;p++) if(PlayerAlive(p)){
-        f32 pd=v3distXZ(BOSS.pos,PlayerPos(p));
-        if(pd<14.0f) PlayerDamage(p,(1.0f-pd/14.0f)*45.0f*DiffScale(),BOSS.pos);
-      }
-      Burst(BOSS.pos,BOSS.colSecondary,50,14.0f);
-      BOSS.state=BS_IDLE; BOSS.cooldown=1.5f;
+    
+    // Downed crawling appearance
+    if (p->is_downed) {
+        DrawBox3D(vp, (Vec3){p->pos.x, 0.3f, p->pos.z}, (Vec3){0.8f, 0.35f, 1.2f}, 0xFF882222);
+        return;
     }
-  } else if(BOSS.state==BS_SPECIAL){
-    BOSS.stateT-=dt; BOSS.attackSubTimer-=dt;
-    if(BOSS.attackSubTimer<=0){
-      BOSS.attackSubTimer=0.25f; BOSS.attackStep++;
-      for(int a=0;a<8;a++){
-        f32 ang=(f32)a/8.0f*2*PI + BOSS.attackStep*0.15f;
-        SpawnProj(v3add(BOSS.pos,v3(0,1.5f,0)),v3(sinf(ang)*16.0f,0,cosf(ang)*16.0f),0.45f,22.0f*DiffScale(),3,BOSS.colSecondary,2.5f);
-      }
+    
+    // Base colors according to Brother identity (P1 = Azure Champion, P2 = Crimson Vanguard)
+    u32 armor_col = (p->id == 0) ? 0xFF2255AA : 0xFFAA2222;
+    u32 trim_col  = (p->id == 0) ? 0xFF55CCFF : 0xFFFF8822;
+    
+    // Armor tier visual evolution upgrades
+    if (p->armor_tier >= 1) armor_col = (p->id == 0) ? 0xFF3377DD : 0xFFCC3333;
+    if (p->armor_tier >= 2) trim_col  = 0xFFFFD700; // Gold trim
+    if (p->armor_tier >= 3) armor_col = 0xFF222222; // Demigod Obsidian Armor
+    
+    // Torso & Body
+    DrawBox3D(vp, (Vec3){p->pos.x, p->pos.y + 0.9f, p->pos.z}, (Vec3){0.55f, 0.7f, 0.35f}, armor_col);
+    
+    // Head / Helm
+    DrawBox3D(vp, (Vec3){p->pos.x, p->pos.y + 1.55f, p->pos.z}, (Vec3){0.35f, 0.35f, 0.35f}, trim_col);
+    
+    // Pauldrons (Shoulders)
+    DrawBox3D(vp, (Vec3){p->pos.x - 0.42f, p->pos.y + 1.2f, p->pos.z}, (Vec3){0.25f, 0.25f, 0.3f}, trim_col);
+    DrawBox3D(vp, (Vec3){p->pos.x + 0.42f, p->pos.y + 1.2f, p->pos.z}, (Vec3){0.25f, 0.25f, 0.3f}, trim_col);
+    
+    // Legs
+    DrawBox3D(vp, (Vec3){p->pos.x - 0.18f, p->pos.y + 0.35f, p->pos.z}, (Vec3){0.2f, 0.65f, 0.22f}, 0xFF333333);
+    DrawBox3D(vp, (Vec3){p->pos.x + 0.18f, p->pos.y + 0.35f, p->pos.z}, (Vec3){0.2f, 0.65f, 0.22f}, 0xFF333333);
+    
+    // Glowing Broadsword / Halberd
+    float weapon_angle = (p->attack_timer > 0.0f) ? (p->rot_y + 1.2f) : (p->rot_y + 0.3f);
+    Vec3 sword_pos = {
+        p->pos.x + sinf(weapon_angle) * 0.65f,
+        p->pos.y + 0.9f,
+        p->pos.z + cosf(weapon_angle) * 0.65f
+    };
+    u32 blade_col = (p->armor_tier >= 2) ? 0xFF00FFFF : 0xFFE0E0E0;
+    DrawBox3D(vp, sword_pos, (Vec3){0.12f, 0.95f, 0.12f}, blade_col);
+    
+    // Level 15+ Demigod Wings / Aura
+    if (p->armor_tier >= 3) {
+        DrawBox3D(vp, (Vec3){p->pos.x - 0.55f, p->pos.y + 1.3f, p->pos.z - 0.2f}, (Vec3){0.6f, 0.2f, 0.05f}, 0xFFFFCC00);
+        DrawBox3D(vp, (Vec3){p->pos.x + 0.55f, p->pos.y + 1.3f, p->pos.z - 0.2f}, (Vec3){0.6f, 0.2f, 0.05f}, 0xFFFFCC00);
     }
-    if(BOSS.stateT<=0){ BOSS.state=BS_IDLE; BOSS.cooldown=2.0f/BOSS.phase; }
-  }
+}
+// ============================================================================
+// ENEMY ARCHETYPES & BOSS SYSTEM
+// ============================================================================
+#define MAX_ENEMIES     32
+#define MAX_PROJECTILES 32
 
-  BOSS.vel.y-=22.0f*dt;
-  BOSS.pos=v3add(BOSS.pos,v3scale(BOSS.vel,dt));
-  if(BOSS.pos.y<=0){ BOSS.pos.y=0; BOSS.vel.y=0; }
-}
-
-void DrawEnemies(void){
-  for(int i=0;i<MAX_PROJECTILES;i++) if(PROJS[i].active)
-    DrawBox(PROJS[i].pos,v3(PROJS[i].radius*2,PROJS[i].radius*2,PROJS[i].radius*2),PROJS[i].col);
-  for(int i=0;i<MAX_ENEMIES;i++){
-    struct Enemy* e=&ENS[i];
-    if(!e->active||e->hp<=0) continue;
-    f32 s=e->scale;
-    u32 col=e->hurtFlash>0? MixCol(e->colBody,0xFFFFFFFF,0.7f):e->colBody;
-    DrawGroundQuadA(v3(e->pos.x,0.02f,e->pos.z),1.4f*s,1.4f*s,RGBA(0,0,0,100));
-    f32 ls=sinf(e->animT)*0.35f;
-    DrawBoxRot(v3add(e->pos,v3(-0.2f*s,0.5f*s,ls*0.3f)),v3(0.24f*s,0.9f*s,0.24f*s),e->yaw,col);
-    DrawBoxRot(v3add(e->pos,v3( 0.2f*s,0.5f*s,-ls*0.3f)),v3(0.24f*s,0.9f*s,0.24f*s),e->yaw,col);
-    DrawBoxRot(v3add(e->pos,v3(0,1.35f*s,0)),v3(0.75f*s,0.85f*s,0.45f*s),e->yaw,col);
-    DrawBoxRot(v3add(e->pos,v3(0,2.05f*s,0)),v3(0.45f*s,0.45f*s,0.45f*s),e->yaw,e->colTrim);
-  }
-}
-void DrawBoss(void){
-  if(!BOSS.active||BOSS.hp<=0) return;
-  f32 s=BOSS.scale;
-  u32 col=BOSS.hurtFlash>0? MixCol(BOSS.colPrimary,0xFFFFFFFF,0.7f):BOSS.colPrimary;
-  DrawGroundQuadA(v3(BOSS.pos.x,0.03f,BOSS.pos.z),3.5f*s,3.5f*s,RGBA(0,0,0,140));
-  DrawBoxRot(v3add(BOSS.pos,v3(-0.6f*s,1.1f*s,0)),v3(0.6f*s,2.2f*s,0.6f*s),BOSS.yaw,col);
-  DrawBoxRot(v3add(BOSS.pos,v3( 0.6f*s,1.1f*s,0)),v3(0.6f*s,2.2f*s,0.6f*s),BOSS.yaw,col);
-  DrawBoxRot(v3add(BOSS.pos,v3(0,2.8f*s,0)),v3(1.8f*s,1.8f*s,1.2f*s),BOSS.yaw,col);
-  DrawBoxRot(v3add(BOSS.pos,v3(0,4.0f*s,0)),v3(0.9f*s,0.9f*s,0.9f*s),BOSS.yaw,BOSS.colSecondary);
-  DrawBoxRot(v3add(BOSS.pos,v3(-0.5f*s,4.6f*s,0)),v3(0.2f*s,0.8f*s,0.2f*s),BOSS.yaw+0.3f,BOSS.colSecondary);
-  DrawBoxRot(v3add(BOSS.pos,v3( 0.5f*s,4.6f*s,0)),v3(0.2f*s,0.8f*s,0.2f*s),BOSS.yaw-0.3f,BOSS.colSecondary);
-}
-//=====================================================================
-// CHUNK 5/5: 30-Level World Engine, Weather, Pickups, HUD & Main Loop
-//=====================================================================
-struct BoxCol{ V3 min,max; };
-static struct BoxCol COLS[MAX_COLS]; static int nCols=0;
-struct LevelProp{ V3 pos,sz; f32 yaw; u32 col; int kind; };
-static struct LevelProp PROPS[MAX_PROPS]; static int nProps=0;
-
-void AddCollider(V3 c,V3 half){
-  if(nCols>=MAX_COLS) return;
-  COLS[nCols].min=v3(c.x-half.x,c.y-half.y,c.z-half.z);
-  COLS[nCols].max=v3(c.x+half.x,c.y+half.y,c.z+half.z);
-  nCols++;
-}
-bool SolidAt(V3 p,f32 r){
-  for(int i=0;i<nCols;i++){
-    if(p.x+r>=COLS[i].min.x && p.x-r<=COLS[i].max.x &&
-       p.y+r>=COLS[i].min.y && p.y-r<=COLS[i].max.y &&
-       p.z+r>=COLS[i].min.z && p.z-r<=COLS[i].max.z) return true;
-  }
-  return false;
-}
-
-struct WorldTheme{ u32 groundCol,wallCol,pillarCol,accentCol; };
-static const struct WorldTheme THEMES[6]={
-  { 0x3C3C41FF, 0x5A5550FF, 0x6E6964FF, 0xB48C32FF },
-  { 0xD2E1F0FF, 0x8CA0B4FF, 0xAAC3DCFF, 0x64C8FFFF },
-  { 0x231919FF, 0x461E19FF, 0x5A281EFF, 0xFF5014FF },
-  { 0x283223FF, 0x2D2828FF, 0x1E2319FF, 0x78C850FF },
-  { 0x8C8269FF, 0xA09173FF, 0xB4A582FF, 0x3CC8DCFF },
-  { 0x190F14FF, 0x32141EFF, 0x461928FF, 0xDC1E32FF }
+enum EnemyType {
+    ENEMY_NORMAL = 0,   // Undead Legionnaire (balanced)
+    ENEMY_FAST,         // Shadow Hound (high speed, lower HP)
+    ENEMY_HEAVY,        // Stone Golem (slow, heavy damage, high armor)
+    ENEMY_RANGED,       // Nether Cultist (shoots blood fireballs)
+    ENEMY_ELITE,        // Death Knight (spins, dashes, high resistance)
+    ENEMY_MINIBOSS,     // Abomination (crushing slams, huge HP pool)
+    
+    // World Bosses
+    BOSS_FORGOTTEN_KING,// World 1 Boss: The Cursed Monarch
+    BOSS_FROST_COLOSSUS,// World 2 Boss: Glacial Behemoth
+    BOSS_PYRE_LEVIATHAN,// World 3 Boss: Magma Serpent
+    BOSS_SHADOW_LORD,   // World 4 Boss: Phantom Nightmare
+    BOSS_ANCIENT_PHARAOH,// World 5 Boss: Crypt Sovereign
+    BOSS_ARCHDEMON,     // World 6 Boss: Balor of the Pit
+    BOSS_FINAL_MALAKOR  // Final Campaign Boss: Malakor the Usurper (2 Phases)
 };
 
-V3 LevelSpawnPoint(int player){ return v3(player==0? -2.0f: 2.0f, 0.0f, -48.0f); }
-bool LevelExitReached(void){
-  if(!WAVE.levelCleared) return false;
-  for(int p=0;p<2;p++) if(PlayerAlive(p) && PlayerPos(p).z>48.0f) return true;
-  return false;
+struct Projectile {
+    Vec3  pos;
+    Vec3  vel;
+    float damage;
+    float life;
+    u32   color;
+    u8    from_enemy;
+    u8    active;
+};
+
+struct Enemy {
+    int       id;
+    EnemyType type;
+    Vec3      pos;
+    Vec3      vel;
+    float     rot_y;
+    
+    float     hp;
+    float     max_hp;
+    float     damage;
+    float     speed;
+    float     size;
+    u32       color;
+    
+    float     attack_cd;
+    float     special_cd;
+    int       phase;           // Used for multi-phase Boss encounters
+    int       target_player;   // Nearest brother index (0 or 1)
+    u8        active;
+};
+
+static Enemy      g_enemies[MAX_ENEMIES];
+static Projectile g_projectiles[MAX_PROJECTILES];
+
+// ----------------------------------------------------------------------------
+// PROJECTILE PIPELINE
+// ----------------------------------------------------------------------------
+void Projectiles_Init() {
+    memset(g_projectiles, 0, sizeof(g_projectiles));
 }
 
-void LoadLevel(int w,int l){
-  G.world=w; G.level=l; nCols=0; nProps=0;
-  ClearEnemies(); memset(&WAVE,0,sizeof(WAVE));
-  rngSeed(LevelSeed(w,l));
-  const struct WorldTheme* thm=&THEMES[w<6?w:0];
-
-  AddCollider(v3(0,5,-60),v3(40,6,2)); AddCollider(v3(0,5, 60),v3(40,6,2));
-  AddCollider(v3(-36,5,0),v3(2,6,60)); AddCollider(v3( 36,5,0),v3(2,6,60));
-
-  WAVE.curRound=1; WAVE.totalRounds=3 + (l%3);
-  G.roundsTotal=WAVE.totalRounds; G.round=1;
-  WAVE.enemiesSpawned=0;
-  WAVE.enemiesToSpawn=6 + l*3 + w*4 + (CFG.players-1)*4;
-  WAVE.spawnTimer=1.0f; WAVE.roundActive=true; WAVE.levelCleared=false;
-  WAVE.spawnPointCount=8;
-  for(int i=0;i<8;i++){
-    f32 a=(f32)i/8.0f*2*PI;
-    WAVE.spawnPoints[i]=v3(sinf(a)*22.0f,0.0f,cosf(a)*22.0f);
-  }
-
-  int numB=12 + rngInt(0,6);
-  for(int i=0;i<numB && nProps<MAX_PROPS-8;i++){
-    f32 px=rngRange(-26,26), pz=rngRange(-38,38);
-    if((fabsf(px)<6.0f && fabsf(pz)<8.0f) || pz<-42.0f || pz>42.0f) continue;
-    f32 sx=rngRange(3.5f,7.0f), sz=rngRange(3.5f,7.0f), sy=rngRange(4.0f,10.0f);
-    PROPS[nProps++]=(struct LevelProp){ v3(px,sy*0.5f,pz), v3(sx,sy,sz), 0, thm->wallCol, 0 };
-    AddCollider(v3(px,sy*0.5f,pz),v3(sx*0.5f+0.4f,sy*0.5f,sz*0.5f+0.4f));
-    if(nProps<MAX_PROPS-4){
-      PROPS[nProps++]=(struct LevelProp){ v3(px-sx*0.5f-1,3,pz-sz*0.5f-1), v3(1.2f,6,1.2f), 0, thm->pillarCol, 1 };
-      PROPS[nProps++]=(struct LevelProp){ v3(px+sx*0.5f+1,3,pz+sz*0.5f+1), v3(1.2f,6,1.2f), 0, thm->pillarCol, 1 };
+void SpawnProjectile(Vec3 pos, Vec3 vel, float damage, float life, u32 color, u8 from_enemy) {
+    for (int i = 0; i < MAX_PROJECTILES; i++) {
+        if (!g_projectiles[i].active) {
+            g_projectiles[i].pos = pos;
+            g_projectiles[i].vel = vel;
+            g_projectiles[i].damage = damage;
+            g_projectiles[i].life = life;
+            g_projectiles[i].color = color;
+            g_projectiles[i].from_enemy = from_enemy;
+            g_projectiles[i].active = 1;
+            return;
+        }
     }
-  }
-  if(l==LEVELS_PER_WORLD-1) SpawnBoss(w,v3(0,0,18)); else G.bossActive=0;
-  PlayersRespawn();
 }
 
-void DrawWorld(void){
-  const struct WorldTheme* thm=&THEMES[G.world<6?G.world:0];
-  for(int x=-2;x<=2;x++) for(int z=-3;z<=3;z++){
-    u32 c=((x+z)&1)? thm->groundCol : Shade(thm->groundCol,0.88f);
-    DrawGroundQuad(v3(x*24.0f,0.0f,z*24.0f),24.0f,24.0f,c);
-  }
-  DrawBox(v3(0,4,-59),v3(76,8,2),thm->wallCol); DrawBox(v3(0,4, 59),v3(76,8,2),thm->wallCol);
-  DrawBox(v3(-35,4,0),v3(2,8,118),thm->wallCol); DrawBox(v3( 35,4,0),v3(2,8,118),thm->wallCol);
-  u32 gc=WAVE.levelCleared? 0x50FF8CFF:0xFF3C3CFF;
-  DrawBox(v3(-5,5,48),v3(1.5f,10,1.5f),thm->pillarCol);
-  DrawBox(v3( 5,5,48),v3(1.5f,10,1.5f),thm->pillarCol);
-  DrawBox(v3( 0,9.5f,48),v3(11.5f,1.5f,1.5f),gc);
-  for(int i=0;i<nProps;i++){
-    struct LevelProp* p=&PROPS[i];
-    if(p->kind==1) DrawCylinder(v3(p->pos.x,0,p->pos.z),p->sz.x*0.5f,p->sz.y,p->col);
-    else DrawBoxRot(p->pos,p->sz,p->yaw,p->col);
-  }
-}
-
-struct Particle{ bool active; V3 pos,vel; f32 life,maxLife; u32 col; f32 sz; };
-static struct Particle PARTS[MAX_PARTICLES];
-struct Pickup{ bool active; int type; V3 pos; f32 animT; };
-static struct Pickup PUPS[MAX_PICKUPS];
-
-void Burst(V3 p,u32 col,int n,f32 spd){
-  if(CFG.lowDetail) n/=2;
-  for(int i=0;i<MAX_PARTICLES && n>0;i++) if(!PARTS[i].active){
-    PARTS[i].active=true; PARTS[i].pos=p;
-    f32 a=rngRange(0,2*PI), el=rngRange(-0.5f,1.2f);
-    PARTS[i].vel=v3(cosf(a)*spd*rngRange(0.4f,1.0f), el*spd, sinf(a)*spd*rngRange(0.4f,1.0f));
-    PARTS[i].maxLife=PARTS[i].life=rngRange(0.35f,0.75f);
-    PARTS[i].col=col; PARTS[i].sz=rngRange(0.12f,0.30f);
-    n--;
-  }
-}
-void UpdateParticles(f32 dt){
-  for(int i=0;i<MAX_PARTICLES;i++) if(PARTS[i].active){
-    PARTS[i].life-=dt;
-    if(PARTS[i].life<=0){ PARTS[i].active=false; continue; }
-    PARTS[i].vel.y-=14.0f*dt;
-    PARTS[i].pos=v3add(PARTS[i].pos,v3scale(PARTS[i].vel,dt));
-    if(PARTS[i].pos.y<=0){ PARTS[i].pos.y=0; PARTS[i].vel=v3(0,0,0); }
-  }
-}
-void DrawParticles(void){
-  for(int i=0;i<MAX_PARTICLES;i++) if(PARTS[i].active){
-    f32 t=PARTS[i].life/PARTS[i].maxLife;
-    DrawBox(PARTS[i].pos,v3(PARTS[i].sz,PARTS[i].sz,PARTS[i].sz),MixCol(PARTS[i].col,0,1.0f-t));
-  }
-}
-
-void SpawnPickup(int type,V3 pos){
-  for(int i=0;i<MAX_PICKUPS;i++) if(!PUPS[i].active){
-    PUPS[i]=(struct Pickup){true,type,pos,rngRange(0,6.0f)}; return;
-  }
-}
-void UpdatePickups(f32 dt){
-  for(int i=0;i<MAX_PICKUPS;i++){
-    struct Pickup* p=&PUPS[i]; if(!p->active) continue;
-    p->animT+=dt*3.0f;
-    for(int pl=0;pl<2;pl++) if(PlayerAlive(pl) && v3dist(PlayerPos(pl),p->pos)<1.8f){
-      if(p->type==0) PlayerHeal(pl,35.0f);
-      else if(p->type==1) PL[pl].energy=clampf(PL[pl].energy+40.0f,0,100);
-      else if(p->type==2) PlayerAddXP(pl,150);
-      else { PL[pl].energy=100.0f; PlayerHeal(pl,20.0f); }
-      Burst(p->pos,0xFFFF64FF,16,5.0f); SFX_Play(SFX_PICKUP);
-      p->active=false; break;
+void Projectiles_Update(float dt) {
+    for (int i = 0; i < MAX_PROJECTILES; i++) {
+        if (!g_projectiles[i].active) continue;
+        
+        g_projectiles[i].pos.x += g_projectiles[i].vel.x * dt;
+        g_projectiles[i].pos.y += g_projectiles[i].vel.y * dt;
+        g_projectiles[i].pos.z += g_projectiles[i].vel.z * dt;
+        g_projectiles[i].life -= dt;
+        
+        if (g_projectiles[i].life <= 0.0f) {
+            g_projectiles[i].active = 0;
+            continue;
+        }
+        
+        // Damage players if hostile
+        if (g_projectiles[i].from_enemy) {
+            for (int p = 0; p < g_num_players; p++) {
+                Player* plyr = &g_players[p];
+                if (!plyr->is_dead && !plyr->is_downed) {
+                    if (Vec3_Distance(g_projectiles[i].pos, plyr->pos) < 1.0f) {
+                        Player_TakeDamage(plyr, g_projectiles[i].damage);
+                        g_projectiles[i].active = 0;
+                        break;
+                    }
+                }
+            }
+        }
     }
-  }
-}
-void DrawPickups(void){
-  for(int i=0;i<MAX_PICKUPS;i++){
-    struct Pickup* p=&PUPS[i]; if(!p->active) continue;
-    f32 bob=sinf(p->animT)*0.25f + 0.6f;
-    u32 c=p->type==0? 0x3CFF5AFF : (p->type==1? 0x3CB4FFFF : (p->type==2? 0xFFD700FF:0xFF50DCFF));
-    DrawBoxRot(v3(p->pos.x,p->pos.y+bob,p->pos.z),v3(0.5f,0.5f,0.5f),p->animT,c);
-  }
 }
 
-static V3 WTHR[256]; static int WTHR_N=0;
-void UpdateWeather(f32 dt){
-  G.timeOfDay+=dt*0.01f; if(G.timeOfDay>1.0f) G.timeOfDay-=1.0f;
-  WTHR_N=CFG.lowDetail? 64 : (G.world==W_FROZEN||G.world==W_BURNING? 200:100);
-  for(int i=0;i<WTHR_N;i++){
-    WTHR[i].y-= (G.world==W_FROZEN? 8.0f : 24.0f)*dt;
-    if(WTHR[i].y<0) WTHR[i]=v3(rngRange(-35,35),rngRange(12,25),rngRange(-50,50));
-  }
-}
-void DrawWeather(int view){
-  u32 wc=G.world==W_BURNING? 0xFF641EE0 : (G.world==W_HAUNTED? 0x8CFFA080 : 0xC8DCFFB0);
-  for(int i=0;i<WTHR_N;i++) DrawBox(WTHR[i],v3(0.08f,G.world==W_FROZEN?0.15f:0.6f,0.08f),wc);
-}
-void UpdateHazards(f32 dt){
-  if(G.world==W_BURNING) for(int p=0;p<2;p++)
-    if(PlayerAlive(p) && fabsf(PlayerPos(p).x)>22.0f) PlayerDamage(p,12.0f*dt,PlayerPos(p));
-}
-
-void SFX_Play(int id){ (void)id; }
-
-void HUD_Draw(int view,int pl){
-  f32 rx,ry,rw,rh; ViewRect(view,&rx,&ry,&rw,&rh);
-  char buf[64];
-  snprintf(buf,sizeof(buf),"P%d LV.%d",pl+1,PlayerLevel(pl));
-  DrawText2D(view,24,20,3.0f,0xFFFFFFFF,buf);
-  DrawBar2D(view,24,50,180,14,PlayerHpRatio(pl),0x501414C8,0xE62828FF);
-  DrawBar2D(view,24,68,140,10,PlayerEnergyRatio(pl),0x143250C8,0x28B4FFFF);
-  DrawBar2D(view,24,82,140,6,PlayerXpRatio(pl),0x323214C8,0xFFD700FF);
-  static const char* AN[AB_COUNT]={"DASH","SPIN","QUAKE","HEAL"};
-  snprintf(buf,sizeof(buf),"ABILITY: %s",AN[PlayerCurAbility(pl)]);
-  DrawText2D(view,24,96,2.0f,0xC8E6FFFF,buf);
-  if(PlayerDowned(pl)){
-    DrawText2D(view,rw*0.5f-140,rh*0.5f-20,3.5f,0xFF2828FF,"DOWNED! HOLD L2 TO REVIVE");
-    DrawBar2D(view,rw*0.5f-100,rh*0.5f+20,200,12,PlayerBleedout(pl),0x280000C8,0xFFC81EFF);
-  }
-  if(G.bossActive==0){
-    snprintf(buf,sizeof(buf),"ROUND %d / %d",G.round,G.roundsTotal);
-    DrawText2D(view,rw*0.5f-60,24,2.5f,0xF0F0F0FF,buf);
-  } else if(BossIsAlive()){
-    DrawText2D(view,rw*0.5f-120,rh-64,2.5f,0xFFC850FF,BossGetName());
-    DrawBar2D(view,rw*0.5f-180,rh-40,360,16,BossHpRatio(),0x3C0A0ADC,0xFF1E1EFF);
-  }
-}
-
-int main(int argc,char* argv[]){
-  (void)argc; (void)argv;
-  PadInit(); RendererInit(); ResetPlayers();
-  u64 lastUs=NowUs(); f32 dt=1.0f/60.0f;
-  while(1){
-    u64 curUs=NowUs();
-    f32 ft=(f32)(curUs-lastUs)/1000000.0f; lastUs=curUs;
-    if(ft<=0||ft>0.2f) ft=1.0f/60.0f;
-    dt=ft;
-    G.fpsAvg=lerpf(G.fpsAvg,1.0f/dt,0.05f);
-    if(G.fpsAvg<50.0f && !CFG.lowDetail && ++G.fpsLowStreak>180) CFG.lowDetail=1;
-
-    PadPoll();
-    if(padHit(1,PB_START)) PlayerJoin(1);
-    if(padAnyHit(PB_SELECT)) CFG.splitVertical^=1;
-
-    if(G.state==GS_TITLE){
-      if(padHit(0,PB_SQUARE)) CFG.lowDetail^=1;
-      if(padAnyHit(PB_CROSS)){ ResetPlayers(); LoadLevel(0,0); G.state=GS_PLAY; }
-    } else if(G.state==GS_PLAY){
-      if(padAnyHit(PB_START)) G.state=GS_PAUSE;
-      UpdatePlayers(dt); UpdateEnemies(dt); UpdateBoss(dt);
-      UpdatePickups(dt); UpdateParticles(dt); UpdateWeather(dt); UpdateHazards(dt);
-      if(LevelExitReached()){
-        int nl=G.level+1, nw=G.world;
-        if(nl>=LEVELS_PER_WORLD){ nl=0; nw++; }
-        if(nw>=W_COUNT) G.state=GS_VICTORY; else LoadLevel(nw,nl);
-      }
-      if(!PlayerAlive(0) && (CFG.players==1 || !PlayerAlive(1))) G.state=GS_DEAD;
-    } else if(G.state==GS_PAUSE){
-      if(padAnyHit(PB_START)) G.state=GS_PLAY;
-    } else if(G.state==GS_DEAD){
-      if(padAnyHit(PB_CROSS)){ PlayersRespawn(); LoadLevel(G.world,G.level); G.state=GS_PLAY; }
-    } else if(G.state==GS_VICTORY){
-      if(padAnyHit(PB_CROSS)) G.state=GS_TITLE;
+void Projectiles_Draw(const Mat4* vp) {
+    for (int i = 0; i < MAX_PROJECTILES; i++) {
+        if (!g_projectiles[i].active) continue;
+        DrawBox3D(vp, g_projectiles[i].pos, (Vec3){0.25f, 0.25f, 0.25f}, g_projectiles[i].color);
     }
+}
 
-    BeginFrame();
-    if(G.state==GS_PLAY || G.state==GS_PAUSE || G.state==GS_DEAD){
-      int views=(CFG.players==2)?2:1;
-      for(int v=0;v<views;v++){
-        V3 eye,at;
-        PlayerCamera(v,&eye,&at);
-        SetViewCamera(v,eye,at);
-        DrawWorld(); DrawPickups(); DrawPlayers();
-        DrawEnemies(); DrawBoss(); DrawParticles(); DrawWeather(v);
-        HUD_Draw(v,v);
-      }
-      if(G.state==GS_PAUSE) DrawText2D(-1,560,340,4.0f,0xFFFFFFFF,"PAUSED");
-      if(G.state==GS_DEAD)  DrawText2D(-1,520,340,4.0f,0xFF2828FF,"YOU DIED\nCROSS: RETRY");
-    } else if(G.state==GS_TITLE){
-      DrawText2D(-1,380,180,6.0f,0xF02828FF,"DARK LEGACY");
-      DrawText2D(-1,410,240,3.5f,0xC8B478FF,"BROTHERS OF THE FALLEN");
-      DrawText2D(-1,450,420,2.5f,0xFFFFFFFF,"PRESS CROSS (X) TO START");
-      DrawText2D(-1,420,460,2.5f,0xB4DCFFFF,"PRESS START ON PAD 2 FOR CO-OP");
-    } else if(G.state==GS_VICTORY){
-      DrawText2D(-1,400,260,5.0f,0xFFD700FF,"CAMPAIGN COMPLETE!");
-      DrawText2D(-1,430,340,3.0f,0xC8F0C8FF,"THE REALM IS PURIFIED");
-      DrawText2D(-1,450,450,2.5f,0xFFFFFFFF,"PRESS CROSS (X) TO CONTINUE");
+// ----------------------------------------------------------------------------
+// ENEMY SPAWNER & FACTORY
+// ----------------------------------------------------------------------------
+void Enemies_Init() {
+    memset(g_enemies, 0, sizeof(g_enemies));
+    Projectiles_Init();
+}
+
+void SpawnEnemy(EnemyType type, Vec3 pos, float stat_mult) {
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (!g_enemies[i].active) {
+            Enemy* e = &g_enemies[i];
+            e->id = i;
+            e->type = type;
+            e->pos = pos;
+            e->vel = (Vec3){0,0,0};
+            e->active = 1;
+            e->phase = 1;
+            e->attack_cd = 0.5f;
+            e->special_cd = 2.0f;
+            
+            switch (type) {
+                case ENEMY_NORMAL:
+                    e->max_hp = 50.0f * stat_mult;
+                    e->damage = 12.0f * stat_mult;
+                    e->speed = 4.2f;
+                    e->size = 0.6f;
+                    e->color = 0xFFAAAAAA;
+                    break;
+                case ENEMY_FAST:
+                    e->max_hp = 30.0f * stat_mult;
+                    e->damage = 8.0f * stat_mult;
+                    e->speed = 6.8f;
+                    e->size = 0.45f;
+                    e->color = 0xFFFF4444;
+                    break;
+                case ENEMY_HEAVY:
+                    e->max_hp = 140.0f * stat_mult;
+                    e->damage = 25.0f * stat_mult;
+                    e->speed = 2.5f;
+                    e->size = 1.0f;
+                    e->color = 0xFF555555;
+                    break;
+                case ENEMY_RANGED:
+                    e->max_hp = 40.0f * stat_mult;
+                    e->damage = 14.0f * stat_mult;
+                    e->speed = 3.5f;
+                    e->size = 0.5f;
+                    e->color = 0xFF8822CC;
+                    break;
+                case ENEMY_ELITE:
+                    e->max_hp = 220.0f * stat_mult;
+                    e->damage = 30.0f * stat_mult;
+                    e->speed = 4.5f;
+                    e->size = 0.85f;
+                    e->color = 0xFFFF8800;
+                    break;
+                case ENEMY_MINIBOSS:
+                    e->max_hp = 500.0f * stat_mult;
+                    e->damage = 40.0f * stat_mult;
+                    e->speed = 3.2f;
+                    e->size = 1.35f;
+                    e->color = 0xFFCC1144;
+                    break;
+                // Boss Configurations
+                default:
+                    e->max_hp = (type == BOSS_FINAL_MALAKOR) ? (2400.0f * stat_mult) : (1200.0f * stat_mult);
+                    e->damage = 35.0f * stat_mult;
+                    e->speed = 3.8f;
+                    e->size = 1.75f;
+                    e->color = 0xFFFFD700;
+                    break;
+            }
+            e->hp = e->max_hp;
+            return;
+        }
     }
-    EndFrame();
-  }
-  return 0;
+}
+
+// ----------------------------------------------------------------------------
+// ENEMY COMBAT & AI LOGIC
+// ----------------------------------------------------------------------------
+void Enemies_Update(float dt) {
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        Enemy* e = &g_enemies[i];
+        if (!e->active) continue;
+        
+        // Find closest target brother
+        int best_p = -1;
+        float best_dist = 999999.0f;
+        for (int p = 0; p < g_num_players; p++) {
+            if (!g_players[p].is_dead && !g_players[p].is_downed) {
+                float d = Vec3_Distance(e->pos, g_players[p].pos);
+                if (d < best_dist) {
+                    best_dist = d;
+                    best_p = p;
+                }
+            }
+        }
+        
+        if (best_p == -1) continue; // All brothers down
+        e->target_player = best_p;
+        Player* target = &g_players[best_p];
+        
+        // Rotate towards target
+        float dx = target->pos.x - e->pos.x;
+        float dz = target->pos.z - e->pos.z;
+        e->rot_y = atan2f(dx, dz);
+        
+        if (e->attack_cd > 0.0f) e->attack_cd -= dt;
+        if (e->special_cd > 0.0f) e->special_cd -= dt;
+        
+        // AI Type Behaviors
+        if (e->type == ENEMY_RANGED) {
+            // Keep distance and cast fireballs
+            if (best_dist > 8.0f) {
+                e->pos.x += sinf(e->rot_y) * e->speed * dt;
+                e->pos.z += cosf(e->rot_y) * e->speed * dt;
+            } else if (best_dist < 5.0f) {
+                e->pos.x -= sinf(e->rot_y) * e->speed * dt;
+                e->pos.z -= cosf(e->rot_y) * e->speed * dt;
+            }
+            
+            if (e->attack_cd <= 0.0f) {
+                e->attack_cd = 2.2f;
+                Vec3 pvel = { sinf(e->rot_y) * 12.0f, 0.0f, cosf(e->rot_y) * 12.0f };
+                SpawnProjectile((Vec3){e->pos.x, 1.0f, e->pos.z}, pvel, e->damage, 3.0f, 0xFFFF3333, 1);
+            }
+        } else if (e->type >= BOSS_FORGOTTEN_KING) {
+            // ----------------------------------------------------------------
+            // BOSS ADVANCED PATTERNS & MULTI-PHASE SCRIPTING
+            // ----------------------------------------------------------------
+            if (e->hp < (e->max_hp * 0.5f) && e->phase == 1) {
+                e->phase = 2; // Phase 2 Rage Mode
+                e->speed *= 1.35f;
+                Particles_Burst(e->pos, 0xFFFF0055, 45, 6.0f, PART_SHOCKWAVE);
+            }
+            
+            // Advance towards player
+            if (best_dist > 2.2f) {
+                e->pos.x += sinf(e->rot_y) * e->speed * dt;
+                e->pos.z += cosf(e->rot_y) * e->speed * dt;
+            }
+            
+            // Regular Melee Slam
+            if (best_dist <= 2.8f && e->attack_cd <= 0.0f) {
+                e->attack_cd = 1.4f;
+                Player_TakeDamage(target, e->damage);
+                Particles_Burst(target->pos, 0xFFFF8800, 16, 3.0f, PART_SPARK);
+            }
+            
+            // Special Boss AOE / Projectile Nova
+            if (e->special_cd <= 0.0f) {
+                e->special_cd = (e->phase == 2) ? 3.0f : 5.0f;
+                int bolts = (e->phase == 2) ? 12 : 8;
+                for (int b = 0; b < bolts; b++) {
+                    float ang = ((float)b / (float)bolts) * (2.0f * PI);
+                    Vec3 pvel = { cosf(ang) * 9.0f, 0.0f, sinf(ang) * 9.0f };
+                    SpawnProjectile(e->pos, pvel, e->damage * 0.8f, 3.5f, 0xFFFF00FF, 1);
+                }
+                Particles_Burst(e->pos, 0xFFFFCC00, 25, 4.5f, PART_SHOCKWAVE);
+            }
+        } else {
+            // Standard Melee Tracking
+            if (best_dist > 1.2f) {
+                e->pos.x += sinf(e->rot_y) * e->speed * dt;
+                e->pos.z += cosf(e->rot_y) * e->speed * dt;
+            } else if (e->attack_cd <= 0.0f) {
+                e->attack_cd = 1.1f;
+                Player_TakeDamage(target, e->damage);
+            }
+        }
+        
+        // Check Player attacks hitting this Enemy
+        for (int p = 0; p < g_num_players; p++) {
+            Player* plyr = &g_players[p];
+            if (plyr->attack_timer > 0.15f) {
+                float hit_range = (plyr->cd_spin > 3.0f) ? 3.5f : 1.9f;
+                if (Vec3_Distance(plyr->pos, e->pos) < hit_range) {
+                    float player_dmg = plyr->attack_power * (1.0f + 0.35f * plyr->combo_step);
+                    e->hp -= player_dmg;
+                    
+                    // Knockback
+                    e->pos.x += sinf(plyr->rot_y) * 0.4f;
+                    e->pos.z += cosf(plyr->rot_y) * 0.4f;
+                    
+                    Particles_Burst(e->pos, 0xFFFF3333, 8, 2.5f, PART_BLOOD);
+                    
+                    if (e->hp <= 0.0f) {
+                        e->active = 0;
+                        int xp_gain = (e->type >= BOSS_FORGOTTEN_KING) ? 500 : (20 + (int)e->type * 15);
+                        Player_AddXP(plyr, xp_gain);
+                        plyr->gold += 5 + (int)e->type * 5;
+                        Particles_Burst(e->pos, 0xFFFFD700, 20, 4.0f, PART_MAGIC);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+void Enemies_Draw(const Mat4* vp) {
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        Enemy* e = &g_enemies[i];
+        if (!e->active) continue;
+        
+        // Render 3D Body
+        Vec3 b_size = { e->size, e->size * 1.5f, e->size };
+        DrawBox3D(vp, (Vec3){e->pos.x, e->pos.y + b_size.y * 0.5f, e->pos.z}, b_size, e->color);
+        
+        // Head / Crown for Bosses
+        if (e->type >= BOSS_FORGOTTEN_KING) {
+            Vec3 crown_pos = { e->pos.x, e->pos.y + b_size.y + 0.3f, e->pos.z };
+            DrawBox3D(vp, crown_pos, (Vec3){0.5f, 0.4f, 0.5f}, 0xFFFF2222);
+        }
+    }
+}
+// ============================================================================
+// 30-LEVEL CAMPAIGN DIRECTOR & WORLD GENERATOR
+// ============================================================================
+static int   g_world_id    = 0;   // 0 to 5 (6 Worlds)
+static int   g_level_id    = 0;   // 0 to 4 (5 Levels per world = 30 Levels)
+static int   g_current_wave = 1;
+static int   g_max_waves    = 3;
+static float g_wave_timer   = 2.0f;
+static int   g_game_over    = 0;
+static int   g_victory      = 0;
+
+void LoadLevel(int world, int level) {
+    g_world_id     = world;
+    g_level_id     = level;
+    g_current_wave = 1;
+    g_wave_timer   = 1.5f;
+    
+    // Clear entities and projectiles
+    Enemies_Init();
+    Particles_Init();
+    
+    // Reset player positions to arena entrance
+    for (int i = 0; i < 2; i++) {
+        g_players[i].pos = (Vec3){ (i == 0) ? -2.5f : 2.5f, 0.0f, -8.0f };
+        g_players[i].rot_y = 0.0f;
+        g_players[i].is_downed = 0;
+        g_players[i].is_dead = 0;
+        g_players[i].hp = g_players[i].max_hp;
+        g_players[i].energy = g_players[i].max_energy;
+    }
+}
+
+void WaveDirector_Update(float dt) {
+    if (g_game_over || g_victory) return;
+    
+    // Count active enemies
+    int active_enemies = 0;
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (g_enemies[i].active) active_enemies++;
+    }
+    
+    // Check if wave cleared
+    if (active_enemies == 0) {
+        g_wave_timer -= dt;
+        if (g_wave_timer <= 0.0f) {
+            float diff_mult = 1.0f + (g_world_id * 0.45f) + (g_level_id * 0.12f);
+            
+            // Level 5 of each world is a BOSS arena
+            if (g_level_id == 4) {
+                if (g_current_wave == 1) {
+                    // Spawn World Boss
+                    EnemyType btype = (EnemyType)(BOSS_FORGOTTEN_KING + g_world_id);
+                    if (g_world_id == 5 && g_current_wave == 1) {
+                        btype = BOSS_FINAL_MALAKOR;
+                    }
+                    SpawnEnemy(btype, (Vec3){0.0f, 0.0f, 8.0f}, diff_mult);
+                    g_current_wave++;
+                } else {
+                    // Boss Defeated! Progress to next world or trigger victory
+                    if (g_world_id == 5) {
+                        g_victory = 1;
+                    } else {
+                        LoadLevel(g_world_id + 1, 0);
+                    }
+                }
+            } else {
+                // Regular levels (3 Waves)
+                if (g_current_wave <= g_max_waves) {
+                    int spawn_count = 3 + g_current_wave * 2 + g_world_id;
+                    for (int s = 0; s < spawn_count; s++) {
+                        float angle = ((float)s / (float)spawn_count) * (2.0f * PI);
+                        Vec3 epos = { sinf(angle) * 12.0f, 0.0f, cosf(angle) * 12.0f };
+                        
+                        EnemyType etype = ENEMY_NORMAL;
+                        int roll = rand() % 100;
+                        if (roll > 80 && g_world_id >= 2)     etype = ENEMY_ELITE;
+                        else if (roll > 60 && g_world_id >= 1) etype = ENEMY_RANGED;
+                        else if (roll > 40)                    etype = ENEMY_FAST;
+                        else if (roll > 25)                    etype = ENEMY_HEAVY;
+                        
+                        SpawnEnemy(etype, epos, diff_mult);
+                    }
+                    g_current_wave++;
+                    g_wave_timer = 3.0f;
+                } else {
+                    // Level Completed -> Advance to next level
+                    LoadLevel(g_world_id, g_level_id + 1);
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// HUD & SPLIT-SCREEN USER INTERFACE
+// ============================================================================
+void DrawHUD(int p_idx, int vx, int vy, int vw, int vh) {
+    Player* p = &g_players[p_idx];
+    
+    // Position offsets relative to player viewport
+    int ox = vx + 15;
+    int oy = vy + 12;
+    
+    // HP Bar (Red)
+    DrawRect(ox, oy, 124, 10, 0xFF222222);
+    int hp_w = (int)((p->hp / p->max_hp) * 120.0f);
+    if (hp_w < 0) hp_w = 0;
+    DrawRect(ox + 2, oy + 2, hp_w, 6, 0xFFFF2222);
+    
+    // Energy Bar (Blue/Cyan)
+    DrawRect(ox, oy + 12, 94, 7, 0xFF222222);
+    int en_w = (int)((p->energy / p->max_energy) * 90.0f);
+    if (en_w < 0) en_w = 0;
+    DrawRect(ox + 2, oy + 13, en_w, 4, 0xFF00DDFF);
+    
+    // XP Bar (Gold)
+    DrawRect(ox, oy + 21, 94, 5, 0xFF222222);
+    int xp_w = (int)(((float)p->xp / (float)p->xp_next) * 90.0f);
+    if (xp_w < 0) xp_w = 0;
+    DrawRect(ox + 2, oy + 22, xp_w, 3, 0xFFFFCC00);
+    
+    // Downed / Bleedout Warning
+    if (p->is_downed) {
+        DrawRect(vx + vw / 2 - 50, vy + vh / 2 - 12, 100, 24, 0xCCAA0000);
+        int revive_w = (int)(p->revive_progress * 96.0f);
+        DrawRect(vx + vw / 2 - 48, vy + vh / 2 + 4, revive_w, 5, 0xFF00FF66);
+    }
+    
+    // Boss Health Bar (Top screen center)
+    for (int i = 0; i < MAX_ENEMIES; i++) {
+        if (g_enemies[i].active && g_enemies[i].type >= BOSS_FORGOTTEN_KING) {
+            int bx = vx + vw / 2 - 100;
+            int by = vy + 12;
+            DrawRect(bx, by, 204, 12, 0xFF111111);
+            int bhp_w = (int)((g_enemies[i].hp / g_enemies[i].max_hp) * 200.0f);
+            if (bhp_w < 0) bhp_w = 0;
+            DrawRect(bx + 2, by + 2, bhp_w, 8, 0xFFFF8800);
+            break;
+        }
+    }
+}
+
+// ============================================================================
+// SCENE RENDERING PIPELINE
+// ============================================================================
+void RenderPlayerView(int p_idx, int vx, int vy, int vw, int vh) {
+    Player* p = &g_players[p_idx];
+    
+    // Camera Tracking
+    Vec3 cam_target = { p->pos.x, p->pos.y + 0.8f, p->pos.z };
+    Vec3 cam_pos    = { p->pos.x, p->pos.y + 9.5f, p->pos.z - 11.5f };
+    
+    Mat4 view = Mat4_LookAt(cam_pos, cam_target, (Vec3){0.0f, 1.0f, 0.0f});
+    Mat4 proj = Mat4_Perspective(60.0f * (PI / 180.0f), (float)vw / (float)vh, 0.5f, 75.0f);
+    Mat4 vp   = Mat4_Mul(&proj, &view);
+    
+    // World visual themes
+    u32 ground_col = 0xFF2A2A2A;
+    u32 grid_col   = 0xFF3D3D3D;
+    if (g_world_id == 1) { ground_col = 0xFF99B4C8; grid_col = 0xFFC0D8E8; } // Frozen
+    if (g_world_id == 2) { ground_col = 0xFF441810; grid_col = 0xFF882810; } // Burning
+    if (g_world_id == 3) { ground_col = 0xFF142414; grid_col = 0xFF244824; } // Haunted
+    if (g_world_id == 4) { ground_col = 0xFF5C5438; grid_col = 0xFF8A7E54; } // Lost City
+    if (g_world_id == 5) { ground_col = 0xFF2A0808; grid_col = 0xFF661010; } // Devil's Realm
+    
+    DrawFloorGrid(&vp, grid_col, ground_col);
+    
+    // World Props / Pillars
+    for (int i = -2; i <= 2; i += 2) {
+        DrawBox3D(&vp, (Vec3){(float)i * 6.0f, 2.5f, 10.0f}, (Vec3){0.8f, 5.0f, 0.8f}, 0xFF444448);
+        DrawBox3D(&vp, (Vec3){(float)i * 6.0f, 2.5f, -10.0f}, (Vec3){0.8f, 5.0f, 0.8f}, 0xFF444448);
+    }
+    
+    // Entities
+    for (int i = 0; i < g_num_players; i++) {
+        DrawPlayer(&vp, &g_players[i]);
+    }
+    Enemies_Draw(&vp);
+    Projectiles_Draw(&vp);
+    Particles_Draw(&vp);
+    
+    // Overlay HUD
+    DrawHUD(p_idx, vx, vy, vw, vh);
+}
+
+// ============================================================================
+// MAIN GAME ENTRY POINT
+// ============================================================================
+int main(int argc, char* argv[]) {
+    // 1. Initialize PS3 Hardware Controllers & Video
+    ioPadInit(7);
+    GpuInit();
+    
+    // 2. Initialize Game Engine
+    Player_Init(&g_players[0], 0);
+    Player_Init(&g_players[1], 1);
+    LoadLevel(0, 0);
+    
+    struct timeval last_time, cur_time;
+    gettimeofday(&last_time, NULL);
+    
+    // 3. Main Game Loop
+    while (1) {
+        // Delta time calculation
+        gettimeofday(&cur_time, NULL);
+        float dt = (float)(cur_time.tv_sec - last_time.tv_sec) + 
+                   (float)(cur_time.tv_usec - last_time.tv_usec) * 1e-6f;
+        last_time = cur_time;
+        if (dt > 0.05f) dt = 0.05f; // Clamp to avoid physics explosion
+        
+        // Input Handling
+        PadState pad0, pad1;
+        ReadPad(0, &pad0);
+        ReadPad(1, &pad1);
+        
+        // Start button toggles Split-Screen Co-Op mode
+        if (pad1.btn_pressed & PB_START) {
+            g_num_players = (g_num_players == 1) ? 2 : 1;
+        }
+        
+        // Game Over / Victory Reset
+        if ((g_game_over || g_victory) && ((pad0.btn_pressed & PB_CROSS) || (pad1.btn_pressed & PB_CROSS))) {
+            g_game_over = 0;
+            g_victory = 0;
+            Player_Init(&g_players[0], 0);
+            Player_Init(&g_players[1], 1);
+            LoadLevel(0, 0);
+        }
+        
+        // Weather type derived from active world
+        int weather = 0;
+        if (g_world_id == 1) weather = 1; // Snow
+        if (g_world_id == 2 || g_world_id == 5) weather = 2; // Embers
+        if (g_world_id == 3) weather = 3; // Rain
+        
+        // Engine Updates
+        Player_Update(&g_players[0], &pad0, dt);
+        if (g_num_players > 1) {
+            Player_Update(&g_players[1], &pad1, dt);
+            HandleCoopRevive(dt, &pad0, &pad1);
+        }
+        
+        // Check Defeat condition
+        if (g_num_players == 1 && g_players[0].is_dead) {
+            g_game_over = 1;
+        } else if (g_num_players == 2 && g_players[0].is_dead && g_players[1].is_dead) {
+            g_game_over = 1;
+        }
+        
+        Enemies_Update(dt);
+        Projectiles_Update(dt);
+        Particles_Update(dt, weather);
+        WaveDirector_Update(dt);
+        
+        // 4. Render Frame
+        u32 sky_color = (g_world_id == 5) ? 0xFF180404 : 0xFF10141C;
+        ClearBuffer(sky_color);
+        
+        if (g_num_players == 1) {
+            // Fullscreen Viewport for Player 1
+            RenderPlayerView(0, 0, 0, FB_WIDTH, FB_HEIGHT);
+        } else {
+            // Split-Screen Viewports (Top: Player 1, Bottom: Player 2)
+            RenderPlayerView(0, 0, 0, FB_WIDTH, FB_HEIGHT / 2);
+            DrawRect(0, (FB_HEIGHT / 2) - 1, FB_WIDTH, 2, 0xFF000000); // Divider line
+            RenderPlayerView(1, 0, FB_HEIGHT / 2, FB_WIDTH, FB_HEIGHT / 2);
+        }
+        
+        // Game Over Banner
+        if (g_game_over) {
+            DrawRect(FB_WIDTH / 2 - 80, FB_HEIGHT / 2 - 18, 160, 36, 0xCC111111);
+            DrawRect(FB_WIDTH / 2 - 76, FB_HEIGHT / 2 - 14, 152, 28, 0xCC881111);
+        } else if (g_victory) {
+            DrawRect(FB_WIDTH / 2 - 90, FB_HEIGHT / 2 - 18, 180, 36, 0xCC111111);
+            DrawRect(FB_WIDTH / 2 - 86, FB_HEIGHT / 2 - 14, 172, 28, 0xCC118833);
+        }
+        
+        // 5. Flip RSX Framebuffer
+        GpuFlip();
+    }
+    
+    return 0;
 }

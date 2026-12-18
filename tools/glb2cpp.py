@@ -360,8 +360,49 @@ def load_glb(path):
         for ch in node.get("children", []):
             visit(ch, m)
 
-    for root in root_nodes:
+        for root in root_nodes:
         visit(root, ident)
+
+    # Change these three numbers to choose the body color.
+    # Format: (red, green, blue), each from 0 to 255.
+    car_color = (35, 110, 255)  # Blue
+
+    # Removes wheels/tires detected in the GLB.
+    remove_wheels = True
+
+    processed_tris = []
+
+    for tag, v0, v1, v2, rgb in raw_tris:
+        if remove_wheels and tag == "wheel":
+            continue
+
+        if tag == "body":
+            red = (rgb >> 16) & 255
+            green = (rgb >> 8) & 255
+            blue = rgb & 255
+
+            brightness = (red + green + blue) / 3.0
+            color_range = (
+                max(red, green, blue)
+                - min(red, green, blue)
+            )
+
+            # Recolor white, silver and gray body panels.
+            # Keep dark windows/grilles and colored lights unchanged.
+            if brightness > 100 and color_range < 60:
+                red, green, blue = car_color
+                rgb = (
+                    0xFF000000
+                    | (red << 16)
+                    | (green << 8)
+                    | blue
+                )
+
+        processed_tris.append(
+            (tag, v0, v1, v2, rgb)
+        )
+
+    raw_tris = processed_tris
 
     if not raw_tris:
         write_fallback()

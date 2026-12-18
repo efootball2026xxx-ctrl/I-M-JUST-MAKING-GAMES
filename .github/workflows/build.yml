@@ -14,43 +14,12 @@ jobs:
         run: |
           sudo mkdir -p /usr/local/ps3dev
           sudo chown -R $USER:$USER /usr/local/ps3dev
-
       - name: Restore cached PS3 GCC
         id: cache-gcc
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
           key: ps3dev-gcc-ubuntu22-v1
-
-      - name: Build PS3 GCC (001-007, cached forever once done)
-        if: steps.cache-gcc.outputs.cache-hit != 'true'
-        run: |
-          set -o pipefail
-          {
-            sudo apt-get update
-            sudo apt-get install -y autoconf automake bison flex texinfo \
-              libncurses-dev libncurses5-dev gcc-9 g++-9 make wget curl \
-              libelf-dev libgmp-dev libmpfr-dev libmpc-dev zlib1g-dev \
-              libssl-dev python3 python3-dev python-is-python3 git \
-              pkg-config patch bzip2 xz-utils libtool libtool-bin unzip rsync
-
-            mkdir -p /tmp/gcc9
-            ln -sf /usr/bin/gcc-9 /tmp/gcc9/gcc
-            ln -sf /usr/bin/g++-9 /tmp/gcc9/g++
-            export PATH="/tmp/gcc9:$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
-
-            rm -rf /tmp/ps3toolchain
-            git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
-            cd /tmp/ps3toolchain
-            rm -f scripts/008-*.sh scripts/009-*.sh
-            ./toolchain.sh
-          } 2>&1 | tee /tmp/gcc.log || {
-            echo "### GCC Error Log" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 30 /tmp/gcc.log | fold -s -w 70 >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          }
 
   build-psl1ght:
     needs: build-gcc
@@ -60,59 +29,11 @@ jobs:
         run: |
           sudo mkdir -p /usr/local/ps3dev
           sudo chown -R $USER:$USER /usr/local/ps3dev
-
       - name: Restore cached full PS3 SDK
-        id: cache-full
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
           key: ps3dev-full-ubuntu22-v2
-
-      - name: Restore GCC cache if full SDK not cached yet
-        if: steps.cache-full.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
-        with:
-          path: /usr/local/ps3dev
-          key: ps3dev-gcc-ubuntu22-v1
-
-      - name: Build PSL1GHT (008)
-        if: steps.cache-full.outputs.cache-hit != 'true'
-        run: |
-          set -o pipefail
-          {
-            sudo apt-get update
-            sudo apt-get install -y autoconf automake bison flex texinfo \
-              libncurses-dev make wget curl libelf-dev libgmp-dev libmpfr-dev \
-              libmpc-dev zlib1g-dev libssl-dev python3 python3-dev \
-              python-is-python3 git pkg-config patch bzip2 xz-utils \
-              libtool libtool-bin
-
-            export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
-
-            rm -rf /tmp/ps3toolchain
-            git clone --depth 1 https://github.com/ps3dev/ps3toolchain.git /tmp/ps3toolchain
-            cd /tmp/ps3toolchain
-            find scripts -type f ! -name '008-*' -delete
-
-            if ! ./toolchain.sh; then
-              echo "Recovering lv2.ld install order..."
-              cd /tmp/ps3toolchain/build/psl1ght
-              mkdir -p "$PS3DEV/ppu/lib" "$PS3DEV/ppu/powerpc64-ps3-elf/lib"
-              find . -name "lv2.ld" -exec cp -v {} "$PS3DEV/ppu/lib/lv2.ld" \; || true
-              find . -name "lv2.ld" -exec cp -v {} "$PS3DEV/ppu/powerpc64-ps3-elf/lib/lv2.ld" \; || true
-              make -C tools install || true
-              make -C ppu install
-              make -C spu install
-              make
-              make install
-            fi
-          } 2>&1 | tee /tmp/psl1ght.log || {
-            echo "### PSL1GHT Error Log" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 35 /tmp/psl1ght.log | fold -s -w 70 >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          }
 
   build-game:
     needs: build-psl1ght
@@ -120,46 +41,32 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
-
       - name: Prepare PS3DEV folder
         run: |
           sudo mkdir -p /usr/local/ps3dev
           sudo chown -R $USER:$USER /usr/local/ps3dev
-
       - name: Restore cached full PS3 SDK
         uses: actions/cache@v4
         with:
           path: /usr/local/ps3dev
           key: ps3dev-full-ubuntu22-v2
-
       - name: Install runtime tools
         run: |
           sudo apt-get update
           sudo apt-get install -y python3 python-is-python3 make
-
       - name: Build PS3 PKG
         run: |
-          set -o pipefail
-          {
-            if [ -f "$PS3DEV/psl1ght/ppu_rules" ]; then
-              export PSL1GHT="$PS3DEV/psl1ght"
-            else
-              export PSL1GHT="$PS3DEV"
-            fi
-            export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
-            make clean || true
-            make
-            make pkg
-          } 2>&1 | tee /tmp/game.log || {
-            echo "### Game Build Error Log" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            tail -n 35 /tmp/game.log | fold -s -w 70 >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          }
-
+          if [ -f "$PS3DEV/psl1ght/ppu_rules" ]; then
+            export PSL1GHT="$PS3DEV/psl1ght"
+          else
+            export PSL1GHT="$PS3DEV"
+          fi
+          export PATH="$PATH:$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin"
+          make clean || true
+          make
+          make pkg
       - name: Upload PKG
         uses: actions/upload-artifact@v4
         with:
-          name: devil-ps3-pkg
+          name: devil-coop-ps3
           path: "*.pkg"

@@ -1,11 +1,11 @@
-TARGET      := ps3car3d
+TARGET      := kawarcar3d
 BUILD       := build
 SOURCES     := source
 INCLUDES    := include
 
-TITLE       := DRIFT 3D PS3
-APPID       := CAR3D0001
-CONTENTID   := UP0001-CAR3D0001_00-0000000000000000
+TITLE       := KAWAR CAR3D
+APPID       := KAWAR0001
+CONTENTID   := UP0001-KAWAR0001_00-0000000000000000
 
 CXXFLAGS    := -O3 -Wall -fno-exceptions -fno-rtti -I$(PSL1GHT)/ppu/include -I$(PS3DEV)/ppu/include
 LDFLAGS     := -L$(PSL1GHT)/ppu/lib -L$(PS3DEV)/ppu/lib
@@ -18,6 +18,7 @@ include $(PSL1GHT)/ppu_rules
 CXX         := powerpc64-ps3-elf-g++
 CPPFILES    := $(wildcard $(SOURCES)/*.cpp)
 OFILES      := $(patsubst $(SOURCES)/%.cpp,$(BUILD)/%.o,$(CPPFILES))
+GLBFILE     := $(wildcard assets/*.glb)
 
 .PHONY: all clean pkg
 
@@ -25,6 +26,12 @@ all: $(TARGET).self
 
 $(BUILD):
 > mkdir -p $(BUILD)
+
+$(SOURCES)/car_model.h: tools/glb2cpp.py $(GLBFILE)
+> python3 tools/glb2cpp.py
+
+$(BUILD)/main.o: $(SOURCES)/main.cpp $(SOURCES)/car_model.h | $(BUILD)
+> $(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/%.o: $(SOURCES)/%.cpp | $(BUILD)
 > $(CXX) $(CXXFLAGS) -c $< -o $@
@@ -65,4 +72,4 @@ pkg: $(TARGET).elf
 > else echo "No PKG tool! Tools:"; ls -la $(PS3DEV)/bin; exit 1; fi
 
 clean:
-> rm -rf $(BUILD) $(TARGET).elf $(TARGET).self $(TARGET).pkg
+> rm -rf $(BUILD) $(SOURCES)/car_model.h $(TARGET).elf $(TARGET).self $(TARGET).pkg

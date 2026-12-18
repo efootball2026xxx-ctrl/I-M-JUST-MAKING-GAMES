@@ -1,14 +1,13 @@
-
-TARGET      :=LevelDevil
+TARGET      := devilcoop
 BUILD       := build
 SOURCES     := source
 INCLUDES    := include
 
-TITLE       := level_devil
-APPID       := KAWAR0001
-CONTENTID   := UP0001-KAWAR0001_00-0000000000000000
+TITLE       := LEVEL DEVIL COOP
+APPID       := DVLC00001
+CONTENTID   := UP0001-DVLC00001_00-0000000000000000
 
-CXXFLAGS    := -O3 -Wall -fno-exceptions -fno-rtti -I$(PSL1GHT)/ppu/include -I$(PS3DEV)/ppu/include
+CFLAGS      := -O2 -Wall -I$(PSL1GHT)/ppu/include -I$(PS3DEV)/ppu/include
 LDFLAGS     := -L$(PSL1GHT)/ppu/lib -L$(PS3DEV)/ppu/lib
 LIBS        := -lrsx -lgcm_sys -lsysutil -lio -lrt -llv2 -lm
 
@@ -16,10 +15,9 @@ include $(PSL1GHT)/ppu_rules
 
 .RECIPEPREFIX := >
 
-CXX         := powerpc64-ps3-elf-g++
-
-MAIN_SRC    := $(SOURCES)/main.cpp
-MAIN_OBJ    := $(BUILD)/main.o
+CC          := powerpc64-ps3-elf-gcc
+CFILES      := $(wildcard $(SOURCES)/*.c)
+OFILES      := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
 
 .PHONY: all clean pkg
 
@@ -28,11 +26,11 @@ all: $(TARGET).self
 $(BUILD):
 > mkdir -p $(BUILD)
 
-$(MAIN_OBJ): $(MAIN_SRC) | $(BUILD)
-> $(CXX) $(CXXFLAGS) -c $(MAIN_SRC) -o $(MAIN_OBJ)
+$(BUILD)/%.o: $(SOURCES)/%.c | $(BUILD)
+> $(CC) $(CFLAGS) -c $< -o $@
 
-$(TARGET).elf: $(MAIN_OBJ)
-> $(CXX) $(MAIN_OBJ) $(LDFLAGS) $(LIBS) -o $@
+$(TARGET).elf: $(OFILES)
+> $(CC) $(OFILES) $(LDFLAGS) $(LIBS) -o $@
 > @if command -v sprxlinker >/dev/null 2>&1; then sprxlinker $@; fi
 
 $(TARGET).self: $(TARGET).elf

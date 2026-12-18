@@ -2,85 +2,87 @@
 #include <malloc.h>
 #include <string.h>
 #include <math.h>
-#include <sys/time.h>
 #include <ppu-types.h>
 #include <sysutil/video.h>
 #include <rsx/gcm_sys.h>
 #include <rsx/rsx.h>
 #include <io/pad.h>
 
-// --- Fix Button Definitions (PSL1GHT Standard) ---
-#define PB_TRIANGLE 0x0008
-#define PB_SQUARE   0x0080
-#define PB_CROSS    0x4000
-#define PB_CIRCLE   0x2000
 #define PI 3.14159265f
+#define GCM_LABEL_INDEX 255
 
-// --- RSX / Graphics Engine ---
+// --- 720p Settings ---
+#define WIDTH  1280
+#define HEIGHT 720
+
 static gcmContextData* g_context = NULL;
 static u32* g_fb[2];
-static u32* g_pixbuf;
-static u32 g_offset[2];
-static int g_cur_fb = 0;
-#define FB_W 640
-#define FB_H 360
+static u32  g_offset[2];
+static int  g_cur_fb = 0;
 
-static void GpuInit() {
-    // 1. Initialize RSX
-    void* host_addr = memalign(1024 * 1024, 1024 * 1024);
-    rsxInit(&g_context, 0x10000, 1024 * 1024, host_addr);
-    
-    // 2. Setup Video Configuration
-    // Changed to VIDEO_RESOLUTION_720 as suggested by your compiler
-    videoConfiguration vconfig = {VIDEO_RESOLUTION_720, VIDEO_ASPECT_16_9, 0};
-    videoConfigure(VIDEO_PRIMARY, &vconfig, NULL, 0);
-    
-    // 3. Allocate Framebuffers
-    g_fb[0] = (u32*)memalign(64, 1280 * 720 * 4);
-    g_fb[1] = (u32*)memalign(64, 1280 * 720 * 4);
-    rsxAddressToOffset(g_fb[0], &g_offset[0]);
-    rsxAddressToOffset(g_fb[1], &g_offset[1]);
-    
-    gcmSetDisplayBuffer(0, g_offset[0], 1280 * 4, 1280, 720);
-    gcmSetDisplayBuffer(1, g_offset[1], 1280 * 4, 1280, 720);
-    
-    g_pixbuf = (u32*)malloc(FB_W * FB_H * 4);
-}
-
-static void GpuFlip() {
-    u32* dest = g_fb[g_cur_fb];
-    // Fast 2x Software Upscale from 360p to 720p
-    for(int y=0; y<720; y++) {
-        for(int x=0; x<1280; x++) {
-            dest[y*1280+x] = g_pixbuf[(y/2)*FB_W + (x/2)];
-        }
-    }
-    
-    // Use low-level RSX flip to avoid 'videoFlip' error
-    gcmSetFlip(g_context, g_cur_fb);
-    rsxFlushBuffer(g_context);
-    
-    // Wait for the flip to complete to avoid tearing
-    gcmSetWaitFlip(g_context);
-    
-    g_cur_fb = !g_cur_fb;
-}
-
-// --- Level of Devil: Gameplay Logic ---
+// --- Gameplay ---
 struct Entity { float x, z, hp; bool active; };
 static Entity g_player = {0, 0, 100.0f, true};
-static Entity g_enemies[10];
-static int g_level = 1; 
-static bool g_won = false;
+static Entity g_enemies[8];
+static int g_level = 1;
+
+// --- Graphics Engine ---
+
+// Draws a rectangle directly into the GPU memory buffer
+static void DrawRect(u32* buffer, int x, int y, int w, int h, u32 color) {
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > WIDTH) w = WIDTH - x;
+    if (y + h > HEIGHT) h = HEIGHT - y;
+    if (w <= 0 || h <= 0) return;
+
+    for (int i = 0; i < h; i++) {
+        u32* row = &buffer[(y + i) * WIDTH + x];
+        for (int j = 0; j < w; j++) {
+            row[j] = color;
+        }
+    }
+}
+
+static void GpuInit() {
+    // 1. Initialize the RSX Context
+    void* host_addr = memalign(1024 * 1024, 1024 * 1024);
+    rsxInit(&g_context, 0x10000, 1024 * 1024, host_addr);
+
+    // 2. Setup 720p Resolution
+    videoConfiguration vconfig;
+    memset(&vconfig, 0, sizeof(videoConfiguration));
+    vconfig.resolution = VIDEO_RESOLUTION_720;
+    vconfig.aspect = VIDEO_ASPECT_16_9;
+    vconfig.format = VIDEO_BUFFER_FORMAT_X8R8G8B8;
+    videoConfigure(VIDEO_PRIMARY, &vconfig, NULL, 0);
+
+    // 3. Allocate Local GPU Memory for Framebuffers (This fixes the black screen)
+    u32 fb_size = WIDTH * HEIGHT * 4;
+    g_fb[0] = (u32*)rsxMemalign(64, fb_size);
+    g_fb[1] = (u32*)rsxMemalign(64, fb_size);
+
+    rsxAddressToOffset(g_fb[0], &g_offset[0]);
+    rsxAddressToOffset(g_fb[1], &g_offset[1]);
+
+    // 4. Register buffers with the Display Controller
+    gcmSetDisplayBuffer(0, g_offset[0], WIDTH * 4, WIDTH, HEIGHT);
+    gcmSetDisplayBuffer(1, g_offset[1], WIDTH * 4, WIDTH, HEIGHT);
+
+    // Set the first flip
+    gcmSetFlip(g_context, 1);
+    rsxFlushBuffer(g_context);
+    gcmSetWaitFlip(g_context);
+}
 
 static void ResetLevel() {
-    g_player.x = 0; g_player.z = -5;
+    g_player.x = 0; g_player.z = 0;
     g_player.hp = 100.0f;
-    for(int i=0; i<10; i++) {
-        g_enemies[i].active = (i < (g_level * 3));
-        g_enemies[i].x = (float)(rand()%20 - 10);
-        g_enemies[i].z = (float)(rand()%10 + 5);
-        g_enemies[i].hp = 30.0f + (g_level * 20);
+    for(int i=0; i<8; i++) {
+        g_enemies[i].active = (i < (g_level * 2 + 2));
+        g_enemies[i].x = (float)(rand()%40 - 20);
+        g_enemies[i].z = (float)(rand()%30 + 10);
+        g_enemies[i].hp = 50.0f;
     }
 }
 
@@ -90,81 +92,70 @@ int main(int argc, char* argv[]) {
     ResetLevel();
 
     while(1) {
-        // Input Handling
-        padInfo pinfo; 
-        ioPadGetInfo(&pinfo);
-        padData pdata;
+        // --- Input (Analog Sticks) ---
+        padInfo pinfo; ioPadGetInfo(&pinfo);
         float dx = 0, dz = 0;
         bool attacking = false;
 
         if(pinfo.status[0]) {
+            padData pdata;
             ioPadGetData(0, &pdata);
-            // Check Analog Sticks
-            if(pdata.ANA_L_H < 50)  dx = -0.25f;
-            if(pdata.ANA_L_H > 200) dx = 0.25f;
-            if(pdata.ANA_L_V < 50)  dz = -0.25f;
-            if(pdata.ANA_L_V > 200) dz = 0.25f;
-            // Check Buttons
+            if(pdata.ANA_L_H < 50)  dx = -0.5f;
+            else if(pdata.ANA_L_H > 200) dx = 0.5f;
+            if(pdata.ANA_L_V < 50)  dz = -0.5f;
+            else if(pdata.ANA_L_V > 200) dz = 0.5f;
             if(pdata.BTN_CROSS || pdata.BTN_SQUARE) attacking = true;
         }
 
-        g_player.x += dx; 
-        g_player.z += dz;
+        g_player.x += dx; g_player.z += dz;
 
-        // Enemy AI (3 Levels: Fire, Ice, Devil)
+        // --- Logic: Level of Devil ---
         int alive = 0;
-        for(int i=0; i<10; i++) {
+        for(int i=0; i<8; i++) {
             if(!g_enemies[i].active) continue;
             alive++;
-            
-            if(g_enemies[i].x < g_player.x) g_enemies[i].x += 0.06f; else g_enemies[i].x -= 0.06f;
-            if(g_enemies[i].z < g_player.z) g_enemies[i].z += 0.06f; else g_enemies[i].z -= 0.06f;
-
-            float dist = sqrtf(((g_enemies[i].x-g_player.x)*(g_enemies[i].x-g_player.x)) + 
-                               ((g_enemies[i].z-g_player.z)*(g_enemies[i].z-g_player.z)));
-            
-            if(attacking && dist < 1.6f) g_enemies[i].hp -= 3.0f;
-            if(dist < 0.9f) g_player.hp -= 0.2f;
-            
+            // Enemy Chase
+            if(g_enemies[i].x < g_player.x) g_enemies[i].x += 0.15f; else g_enemies[i].x -= 0.15f;
+            if(g_enemies[i].z < g_player.z) g_enemies[i].z += 0.15f; else g_enemies[i].z -= 0.15f;
+            // Hit detection
+            float dist = sqrtf(powf(g_enemies[i].x-g_player.x,2)+powf(g_enemies[i].z-g_player.z,2));
+            if(attacking && dist < 3.0f) g_enemies[i].hp -= 2.0f;
+            if(dist < 1.5f) g_player.hp -= 0.5f;
             if(g_enemies[i].hp <= 0) g_enemies[i].active = false;
         }
 
-        if(alive == 0 && !g_won) {
-            g_level++;
-            if(g_level > 3) g_won = true;
-            else ResetLevel();
-        }
+        if(alive == 0) { g_level++; ResetLevel(); }
+        if(g_player.hp <= 0) { g_level = 1; ResetLevel(); }
 
-        // --- DRAWING ---
-        u32 bg = (g_level==1)?0x550000:(g_level==2)?0x000055:0x220022;
-        if(g_won) bg = 0x004400;
-        for(int i=0; i<FB_W*FB_H; i++) g_pixbuf[i] = bg;
-
-        // Player (White)
-        int px = (int)(g_player.x * 15) + FB_W/2;
-        int pz = (int)(g_player.z * 15) + FB_H/2;
-        for(int yy=-6; yy<6; yy++)
-            for(int xx=-6; xx<6; xx++)
-                if(px+xx>=0 && px+xx<FB_W && pz+yy>=0 && pz+yy<FB_H)
-                    g_pixbuf[(pz+yy)*FB_W+(px+xx)] = 0xFFFFFF;
-
-        // Enemies (Red)
-        for(int i=0; i<10; i++) {
-            if(!g_enemies[i].active) continue;
-            int ex = (int)(g_enemies[i].x * 15) + FB_W/2;
-            int ez = (int)(g_enemies[i].z * 15) + FB_H/2;
-            for(int yy=-5; yy<5; yy++)
-                for(int xx=-5; xx<5; xx++)
-                    if(ex+xx>=0 && ex+xx<FB_W && ez+yy>=0 && ez+yy<FB_H)
-                        g_pixbuf[(ez+yy)*FB_W+(ex+xx)] = 0xFF3333;
-        }
-
-        GpuFlip();
+        // --- Rendering (60 FPS) ---
+        u32* current_buffer = g_fb[g_cur_fb];
         
-        if(g_player.hp <= 0) { 
-            g_level = 1; 
-            ResetLevel(); 
+        // Clear background
+        u32 bg_color = (g_level == 1) ? 0xFF330000 : (g_level == 2) ? 0xFF000033 : 0xFF220022;
+        memset(current_buffer, bg_color, WIDTH * HEIGHT * 4);
+
+        // Draw Player (Large White Square)
+        int px = (int)(g_player.x * 10) + (WIDTH / 2);
+        int py = (int)(g_player.z * 10) + (HEIGHT / 2);
+        DrawRect(current_buffer, px-15, py-15, 30, 30, 0xFFFFFFFF);
+
+        // Draw Enemies (Red Squares)
+        for(int i=0; i<8; i++) {
+            if(!g_enemies[i].active) continue;
+            int ex = (int)(g_enemies[i].x * 10) + (WIDTH / 2);
+            int ey = (int)(g_enemies[i].z * 10) + (HEIGHT / 2);
+            DrawRect(current_buffer, ex-12, ey-12, 24, 24, 0xFFFF0000);
         }
+
+        // Draw Health Bar
+        DrawRect(current_buffer, 50, 50, (int)g_player.hp * 3, 20, 0xFF00FF00);
+
+        // --- Flip Buffer ---
+        gcmSetFlip(g_context, g_cur_fb);
+        rsxFlushBuffer(g_context);
+        gcmSetWaitFlip(g_context); // V-Sync to prevent screen tearing
+        g_cur_fb = !g_cur_fb;
     }
+
     return 0;
 }

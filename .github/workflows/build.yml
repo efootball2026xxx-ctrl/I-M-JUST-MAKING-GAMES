@@ -1,0 +1,25 @@
+name: Build PS3 Game
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: ps3dev/ps3dev:latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build PS3 PKG
+        run: |
+          make clean || true
+          make
+          make pkg
+
+      - name: Upload PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: devil-ps3-pkg
+          path: "*.pkg"

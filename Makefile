@@ -1,13 +1,13 @@
-TARGET      := ps3devil
+TARGET      := ps3car3d
 BUILD       := build
 SOURCES     := source
 INCLUDES    := include
 
-TITLE       := LEVEL DEVIL PS3
-APPID       := DEVIL0001
-CONTENTID   := UP0001-DEVIL0001_00-0000000000000000
+TITLE       := DRIFT 3D PS3
+APPID       := CAR3D0001
+CONTENTID   := UP0001-CAR3D0001_00-0000000000000000
 
-CFLAGS      := -O2 -Wall -I$(PSL1GHT)/ppu/include -I$(PS3DEV)/ppu/include
+CXXFLAGS    := -O3 -Wall -fno-exceptions -fno-rtti -I$(PSL1GHT)/ppu/include -I$(PS3DEV)/ppu/include
 LDFLAGS     := -L$(PSL1GHT)/ppu/lib -L$(PS3DEV)/ppu/lib
 LIBS        := -lrsx -lgcm_sys -lsysutil -lio -lrt -llv2 -lm
 
@@ -15,9 +15,9 @@ include $(PSL1GHT)/ppu_rules
 
 .RECIPEPREFIX := >
 
-CC          := powerpc64-ps3-elf-gcc
-CFILES      := $(wildcard $(SOURCES)/*.c)
-OFILES      := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
+CXX         := powerpc64-ps3-elf-g++
+CPPFILES    := $(wildcard $(SOURCES)/*.cpp)
+OFILES      := $(patsubst $(SOURCES)/%.cpp,$(BUILD)/%.o,$(CPPFILES))
 
 .PHONY: all clean pkg
 
@@ -26,11 +26,11 @@ all: $(TARGET).self
 $(BUILD):
 > mkdir -p $(BUILD)
 
-$(BUILD)/%.o: $(SOURCES)/%.c | $(BUILD)
-> $(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/%.o: $(SOURCES)/%.cpp | $(BUILD)
+> $(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(TARGET).elf: $(OFILES)
-> $(CC) $(OFILES) $(LDFLAGS) $(LIBS) -o $@
+> $(CXX) $(OFILES) $(LDFLAGS) $(LIBS) -o $@
 > @if command -v sprxlinker >/dev/null 2>&1; then sprxlinker $@; fi
 
 $(TARGET).self: $(TARGET).elf

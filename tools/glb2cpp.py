@@ -73,10 +73,12 @@ def read_accessor(gltf, bin_data, idx):
         elif ct == 5123 and acc.get("normalized"):
             vals = tuple(v/65535.0 for v in vals)
         out.append(vals[0] if ncomp == 1 else vals)
-    return out
-    def load_glb(path):
+        return out
+
+
+def load_glb(path):
     with open(path, "rb") as f:
-        data = f.read()
+        data = f.read() 
     magic, ver, length = struct.unpack_from("<III", data, 0)
     if magic != 0x46546C67:
         raise RuntimeError("Not a valid GLB")
@@ -244,7 +246,8 @@ def read_accessor(gltf, bin_data, idx):
         f.write(f"static const int GLB_BRAKE_COUNT = {len(brakes)};\n")
         dump_arr("glbBrakeTris", brakes)
         f.write(f"static const float glbRearZ = {min(all_z):.4f}f;\n")
-        f.write(f"static const float glbRearX = {(max(all_x)-min(all_x))*0.33f:.4f}f;\n")
+                f.write(f"static const float glbRearX = {(max(all_x) - min(all_x)) * 0.33:.4f}f;\n")
+        f.write(f"static const float glbRearY = {min(all_y) + (max(all_y) - min(all_y)) * 0.42:.4f}f;\n")
         f.write(f"static const float glbRearY = {min(all_y)+(max(all_y)-min(all_y))*0.42f:.4f}f;\n")
 
 if __name__ == "__main__":

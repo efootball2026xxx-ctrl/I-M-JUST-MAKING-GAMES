@@ -105,6 +105,27 @@ jobs:
       - name: Test PRX generator
         run: make -C psl1ght/tools/prxgen check
 
+      - name: Build game SELF and PKG
+        run: |
+          set -euo pipefail
+          test -f Makefile
+          make clean || true
+          make -j"$(nproc)"
+          make pkg
+
+      - name: Verify game package
+        run: |
+          set -euo pipefail
+          test -s deadblock.pkg
+          file deadblock.pkg
+
+      - name: Upload game PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: deadblock-coop-ps3
+          path: deadblock.pkg
+          if-no-files-found: error
+
       - name: Upload PSL1GHT SDK files
         uses: actions/upload-artifact@v4
         with:

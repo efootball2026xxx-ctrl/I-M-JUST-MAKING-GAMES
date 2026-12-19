@@ -8,6 +8,10 @@ endif
 
 include $(PSL1GHT)/ppu_rules
 
+# Never use the runner's native /usr/bin/ld; PS3 flags such as -mhard-float
+# must be handled by the PS3 PPU compiler/linker driver.
+export LD := $(CC)
+
 TARGET    := deadblock
 BUILD     := build
 SOURCES   := source

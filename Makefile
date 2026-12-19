@@ -1,4 +1,4 @@
-# DEADBLOCK CO-OP PS3 game build
+# Game 1: PONG — PS3 game build
 
 .SUFFIXES:
 
@@ -12,14 +12,14 @@ include $(PSL1GHT)/ppu_rules
 # must be handled by the PS3 PPU compiler/linker driver.
 export LD := $(CC)
 
-TARGET    := deadblock
+TARGET    := game1
 BUILD     := build
 SOURCES   := source
 INCLUDES  := vendor/tiny3D/lib/include
 PKGFILES  := data
 
-TITLE     := DEADBLOCK CO-OP
-APPID     := DBLK00001
+TITLE     := GAME 1 - PONG
+APPID     := PONG00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 
 CFLAGS  = -Wall -O2 -std=gnu99 -mcpu=cell $(MACHDEP) $(INCLUDE)

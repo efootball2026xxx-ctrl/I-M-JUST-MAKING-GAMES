@@ -1,4 +1,4 @@
-name: Build PSL1GHT SDK
+name: Build Game 1 - PONG PKG
 
 on:
   push:
@@ -140,7 +140,7 @@ jobs:
       - name: Upload game PKG
         uses: actions/upload-artifact@v4
         with:
-          name: deadblock-coop-ps3
+          name: game-1-pong-ps3
           path: package-output/*.pkg
           if-no-files-found: error
 

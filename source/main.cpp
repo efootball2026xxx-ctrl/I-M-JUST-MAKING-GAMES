@@ -4,8 +4,6 @@
 #include <tiny3d.h>
 #include <io/pad.h>
 
-#include "background_audio.h"
-
 #define SCREEN_W       848
 #define SCREEN_H       512
 
@@ -95,10 +93,6 @@ static void drawTrophy(uint32_t color)
 int main(void)
 {
     Ball ball;
-    sys_ppu_thread_t audioThread;
-    u64 audioThreadResult = 0;
-    bool audioThreadStarted = false;
-    char audioThreadName[] = "pong-audio";
 
     float playerY = SCREEN_H / 2.0f - PADDLE_H / 2.0f;
     float playerVelocity = 0.0f;
@@ -110,13 +104,6 @@ int main(void)
 
     tiny3d_Init(1024 * 1024);
     ioPadInit(7);
-
-    g_audio_running = 1;
-    if (sysThreadCreate(&audioThread, background_audio_thread, NULL,
-                        1001, 0x10000, THREAD_JOINABLE,
-                        audioThreadName) == 0) {
-        audioThreadStarted = true;
-    }
 
     resetBall(&ball, 1);
 
@@ -391,10 +378,6 @@ int main(void)
 
         tiny3d_Flip();
     }
-
-    g_audio_running = 0;
-    if (audioThreadStarted)
-        sysThreadJoin(audioThread, &audioThreadResult);
 
     ioPadEnd();
     return 0;

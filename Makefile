@@ -26,7 +26,7 @@ CFLAGS   = -Wall -O2 -std=gnu99 -mcpu=cell $(MACHDEP) $(INCLUDE)
 CXXFLAGS = -Wall -O2 -std=gnu++11 -mcpu=cell $(MACHDEP) $(INCLUDE)
 LDFLAGS := $(MACHDEP) -Wl,-Map,$(TARGET).map
 
-LIBS := -laudio -ltiny3d -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
+LIBS := -ltiny3d -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
 LIBPATHS := -L$(PORTLIBS)/lib $(LIBPSL1GHT_LIB)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))

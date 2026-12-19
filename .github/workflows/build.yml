@@ -1,0 +1,103 @@
+name: Build Game 2 PS3 PKG
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-game2:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PS3DEV: ${{ github.workspace }}/ps3dev
+      PSL1GHT: ${{ github.workspace }}/ps3dev
+
+    steps:
+      - name: Checkout Game 2
+        uses: actions/checkout@v4
+
+      - name: Checkout PSL1GHT SDK source
+        uses: actions/checkout@v4
+        with:
+          repository: ps3dev/PSL1GHT
+          path: psl1ght
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            autoconf automake bison ca-certificates clang curl flex g++ gcc git \
+            libelf-dev libgmp-dev libncurses5-dev libssl-dev libtool libtool-bin \
+            make patch pkg-config python-is-python3 python3 python3-dev \
+            subversion tar texinfo wget xz-utils zlib1g-dev bzip2 gh
+
+      - name: Download official PS3DEV SDK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset_name="ps3dev-linux-${RUNNER_ARCH}.tar.gz"
+          release_info="$(gh api repos/ps3dev/ps3dev/releases --jq "
+            map(select(.prerelease and (.draft | not)))
+            | sort_by(.published_at)
+            | reverse
+            | map(select(any(.assets[]; .name == \"$asset_name\")))
+            | .[0] // empty
+            | [ .tag_name, (.assets[] | select(.name == \"$asset_name\") | .browser_download_url) ]
+            | @tsv")"
+          test -n "$release_info"
+          IFS=$'\t' read -r release_tag asset_url <<< "$release_info"
+          echo "Using PS3DEV release: $release_tag"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/ps3dev.tar.gz" "$asset_url"
+          gzip -t "$RUNNER_TEMP/ps3dev.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ps3dev.tar.gz" -C "$GITHUB_WORKSPACE"
+          test -x "$PS3DEV/ppu/bin/ppu-gcc"
+          test -x "$PS3DEV/bin/prxgen"
+          test -f "$PS3DEV/portlibs/ppu/lib/libz.a"
+          {
+            echo "PS3DEV=$PS3DEV"
+            echo "PSL1GHT=$PSL1GHT"
+            echo "PATH=$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
+          } >> "$GITHUB_ENV"
+          printf '%s\n' "$PS3DEV/bin" "$PS3DEV/ppu/bin" "$PS3DEV/spu/bin" >> "$GITHUB_PATH"
+
+      - name: Build and install PSL1GHT
+        run: |
+          set -euo pipefail
+          make -C psl1ght install-ctrl
+          make -C psl1ght -j"$(nproc)"
+          make -C psl1ght install
+          test -f "$PSL1GHT/ppu_rules"
+          test -f "$PSL1GHT/spu_rules"
+          test -x "$PS3DEV/bin/prxgen"
+
+      - name: Build Tiny3D library
+        run: |
+          set -euo pipefail
+          test -f vendor/tiny3D/lib/Makefile
+          make -C vendor/tiny3D/lib clean || true
+          make -C vendor/tiny3D/lib -j"$(nproc)"
+          make -C vendor/tiny3D/lib install
+
+      - name: Build Game 2 ELF, SELF, and PKG
+        run: |
+          set -euo pipefail
+          test -f source/main.c
+          make clean || true
+          make -j"$(nproc)"
+          make pkg
+          mkdir -p package-output
+          mapfile -d '' packages < <(find . -maxdepth 2 -type f -name '*.pkg' -print0)
+          test "${#packages[@]}" -gt 0
+          for package in "${packages[@]}"; do cp -v "$package" package-output/; done
+
+      - name: Upload Game 2 PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: game2-2d-ps3
+          path: package-output/*.pkg
+          if-no-files-found: error

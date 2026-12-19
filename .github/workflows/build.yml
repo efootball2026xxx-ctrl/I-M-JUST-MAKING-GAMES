@@ -117,6 +117,8 @@ jobs:
         run: |
           set -euo pipefail
           test -f Makefile
+          test -s data/ICON0.PNG
+          test -s data/PIC1.PNG
           make clean || true
           make -j"$(nproc)"
           make pkg

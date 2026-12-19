@@ -1,6 +1,13 @@
-# Game 1: PONG — PS3
+# PONG — PS3
 
-A lightweight single-player Pong game for PlayStation 3, using Tiny3D/RSX for its simple 2D graphics. The updated C++ source (`source/main.cpp`) checks for a connected controller, keeps the last controller state between input-change reports, and uses accelerated D-pad or left-stick movement with an analog deadzone. This version is asset-free and uses a small fixed set of rectangles each frame to keep rendering simple; actual performance still needs testing on a PS3 or RPCS3.
+A lightweight single-player Pong game for PlayStation 3, using Tiny3D/RSX for its simple 2D graphics. The updated C++ source (`source/main.cpp`) checks for a connected controller, keeps the last controller state between input-change reports, and uses accelerated D-pad or left-stick movement with an analog deadzone. Gameplay uses simple rectangles to keep rendering light; PS3 menu artwork is included separately.
+
+## PS3 menu artwork
+
+- `data/ICON0.PNG` — game icon (320 × 176)
+- `data/PIC1.PNG` — XMB background image (1920 × 1080)
+
+Both files are bundled into the PKG. An animated XMB icon (`ICON1.PAM`) is not included yet; it needs a correctly encoded PS3 animation file.
 
 ## Controls
 
@@ -28,5 +35,5 @@ The GitHub Actions workflow `.github/workflows/build.yml` builds the PSL1GHT SDK
 ## Project identification
 
 - **Game label:** Game 1
-- **Title:** GAME 1 - PONG
+- **Title:** PONG
 - **Title ID:** PONG00001

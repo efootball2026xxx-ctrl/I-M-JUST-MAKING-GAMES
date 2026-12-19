@@ -18,7 +18,7 @@ SOURCES   := source
 INCLUDES  := vendor/tiny3D/lib/include
 PKGFILES  := data
 
-TITLE     := GAME 1 - PONG
+TITLE     := PONG
 APPID     := PONG00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 

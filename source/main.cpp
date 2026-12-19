@@ -1,4 +1,4 @@
-/* Game 1: PONG — C++ version with connected-controller detection. */
+/* Game 1: PONG — C++ with connected-controller input and smooth paddle motion. */
 #include <stdint.h>
 #include <tiny3d.h>
 #include <io/pad.h>
@@ -13,7 +13,10 @@
 #define LEFT_X         32
 #define RIGHT_X        (SCREEN_W - 32 - PADDLE_W)
 
-#define PLAYER_SPEED   7.0f
+#define PLAYER_SPEED      13.0f
+#define PLAYER_RESPONSE   0.45f
+#define ANALOG_DEADZONE   25
+
 #define CPU_SPEED      4.4f
 #define WIN_SCORE      7
 
@@ -91,6 +94,7 @@ int main(void)
     Ball ball;
 
     float playerY = SCREEN_H / 2.0f - PADDLE_H / 2.0f;
+    float playerVelocity = 0.0f;
     float cpuY = SCREEN_H / 2.0f - PADDLE_H / 2.0f;
 
     int playerScore = 0;
@@ -102,6 +106,9 @@ int main(void)
 
     resetBall(&ball, 1);
 
+    padData lastPadData[MAX_PADS] = {};
+    bool havePadData[MAX_PADS] = {};
+
     while (1) {
         padData pad = {0};
         padInfo info = {0};
@@ -111,13 +118,20 @@ int main(void)
         ioPadGetInfo(&info);
 
         for (int port = 0; port < MAX_PADS; port++) {
-            if (!info.status[port])
+            if (!info.status[port]) {
+                havePadData[port] = false;
                 continue;
+            }
 
             padData current = {0};
-
-            if (ioPadGetData(port, &current) == 0 && current.len > 0) {
-                pad = current;
+            if (ioPadGetData(port, &current) == 0) {
+                /* PSL1GHT only fills padData when input changes. Keep the
+                   last state between changes so held controls keep working. */
+                if (current.len > 0) {
+                    lastPadData[port] = current;
+                    havePadData[port] = true;
+                }
+                pad = havePadData[port] ? lastPadData[port] : current;
                 padConnected = true;
                 break;
             }
@@ -133,6 +147,7 @@ int main(void)
             winner = 0;
 
             playerY = SCREEN_H / 2.0f - PADDLE_H / 2.0f;
+            playerVelocity = 0.0f;
             cpuY = playerY;
 
             resetBall(&ball, 1);
@@ -146,35 +161,54 @@ int main(void)
                 winner = 0;
 
                 playerY = SCREEN_H / 2.0f - PADDLE_H / 2.0f;
+                playerVelocity = 0.0f;
                 cpuY = playerY;
 
                 resetBall(&ball, 1);
             }
         } else {
-            /* Player movement: D-pad or left analog stick */
-            float movement = 0.0f;
+            /* Player movement with smooth acceleration and analog deadzone. */
+            float targetVelocity = 0.0f;
 
             if (padConnected) {
-                const int stickY =
-                    static_cast<int>(pad.ANA_L_V) - 128;
-
                 if (pad.BTN_UP) {
-                    movement = -1.0f;
+                    targetVelocity = -PLAYER_SPEED;
                 } else if (pad.BTN_DOWN) {
-                    movement = 1.0f;
-                } else if (stickY < -35 || stickY > 35) {
-                    movement =
-                        static_cast<float>(stickY) / 128.0f;
+                    targetVelocity = PLAYER_SPEED;
+                } else {
+                    const int stickY =
+                        static_cast<int>(pad.ANA_L_V) - 128;
+
+                    if (stickY > ANALOG_DEADZONE) {
+                        float amount = static_cast<float>(
+                            stickY - ANALOG_DEADZONE
+                        ) / (127.0f - ANALOG_DEADZONE);
+                        if (amount > 1.0f) amount = 1.0f;
+                        targetVelocity = amount * PLAYER_SPEED;
+                    } else if (stickY < -ANALOG_DEADZONE) {
+                        float amount = static_cast<float>(
+                            -stickY - ANALOG_DEADZONE
+                        ) / (128.0f - ANALOG_DEADZONE);
+                        if (amount > 1.0f) amount = 1.0f;
+                        targetVelocity = -amount * PLAYER_SPEED;
+                    }
                 }
             }
 
-            playerY += movement * PLAYER_SPEED;
+            playerVelocity +=
+                (targetVelocity - playerVelocity) * PLAYER_RESPONSE;
+            if (playerVelocity > -0.01f && playerVelocity < 0.01f)
+                playerVelocity = 0.0f;
 
-            if (playerY < 0)
-                playerY = 0;
-
-            if (playerY > SCREEN_H - PADDLE_H)
+            playerY += playerVelocity;
+            if (playerY < 0.0f) {
+                playerY = 0.0f;
+                playerVelocity = 0.0f;
+            }
+            if (playerY > SCREEN_H - PADDLE_H) {
                 playerY = SCREEN_H - PADDLE_H;
+                playerVelocity = 0.0f;
+            }
 
             /* CPU movement */
             {

@@ -18,8 +18,8 @@ TITLE     := DEADBLOCK CO-OP
 APPID     := DBLK00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 
-CFLAGS  := -Wall -O2 -std=gnu99 -mcpu=cell $(MACHDEP)
-CXXFLAGS := $(CFLAGS)
+CFLAGS  = -Wall -O2 -std=gnu99 -mcpu=cell $(MACHDEP) $(INCLUDE)
+CXXFLAGS = $(CFLAGS)
 LDFLAGS := $(MACHDEP) -Wl,-Map,$(TARGET).map
 
 LIBS := -ltiny3d -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm

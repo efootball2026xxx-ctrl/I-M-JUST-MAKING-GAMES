@@ -22,8 +22,8 @@ TITLE     := GAME 1 - PONG
 APPID     := PONG00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 
-CFLAGS  = -Wall -O2 -std=gnu99 -mcpu=cell $(MACHDEP) $(INCLUDE)
-CXXFLAGS = $(CFLAGS)
+CFLAGS   = -Wall -O2 -std=gnu99 -mcpu=cell $(MACHDEP) $(INCLUDE)
+CXXFLAGS = -Wall -O2 -std=gnu++11 -mcpu=cell $(MACHDEP) $(INCLUDE)
 LDFLAGS := $(MACHDEP) -Wl,-Map,$(TARGET).map
 
 LIBS := -ltiny3d -lrsx -lgcm_sys -lio -lsysutil -lrt -llv2 -lm
@@ -35,7 +35,7 @@ export OUTPUT := $(CURDIR)/$(TARGET)
 export VPATH := $(CURDIR)/$(SOURCES)
 export DEPSDIR := $(CURDIR)/$(BUILD)
 export BUILDDIR := $(CURDIR)/$(BUILD)
-export OFILES := $(notdir $(patsubst %.c,%.o,$(wildcard $(SOURCES)/*.c)))
+export OFILES := $(notdir $(patsubst %.cpp,%.o,$(wildcard $(SOURCES)/*.cpp)))
 export INCLUDE := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) $(LIBPSL1GHT_INC) -I$(CURDIR)/$(BUILD)
 
 .PHONY: all $(BUILD) clean pkg

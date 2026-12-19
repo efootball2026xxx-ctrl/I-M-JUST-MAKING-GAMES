@@ -1,6 +1,6 @@
 # Game 1: PONG — PS3
 
-A lightweight single-player Pong game for PlayStation 3, using Tiny3D/RSX for its simple 2D graphics. The attached `main.c` has been added as the game's source. This version is asset-free and uses a small fixed set of rectangles each frame to keep rendering simple; actual performance still needs testing on a PS3 or RPCS3.
+A lightweight single-player Pong game for PlayStation 3, using Tiny3D/RSX for its simple 2D graphics. The updated C++ source (`source/main.cpp`) checks for the first connected controller and accepts D-pad or left-stick movement. This version is asset-free and uses a small fixed set of rectangles each frame to keep rendering simple; actual performance still needs testing on a PS3 or RPCS3.
 
 ## Controls
 

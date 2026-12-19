@@ -105,25 +105,73 @@ jobs:
       - name: Test PRX generator
         run: make -C psl1ght/tools/prxgen check
 
-      - name: Build game SELF and PKG
+      - name: Build Tiny3D library
         run: |
           set -euo pipefail
-          test -f Makefile
-          make clean || true
-          make -j"$(nproc)"
-          make pkg
+          if [ -f libtiny3d/Makefile ]; then
+            make -C libtiny3d clean || true
+            make -C libtiny3d -j"$(nproc)"
+            make -C libtiny3d install
+          else
+            echo "Tiny3D directory not found; continuing without library build"
+          fi
+
+      - name: Locate and build game SELF and PKG
+        run: |
+          set -euo pipefail
+
+          mapfile -d '' candidates < <(
+            find . -type f -name Makefile \
+              -not -path './psl1ght/*' \
+              -not -path './.git/*' \
+              -not -path './libtiny3d/*' \
+              -print0
+          )
+
+          game_makefile=''
+          for makefile in "${candidates[@]}"; do
+            if grep -Eq '^[[:space:]]*pkg[[:space:]]*:' "$makefile"; then
+              game_makefile="$makefile"
+              break
+            fi
+          done
+
+          test -n "$game_makefile" || {
+            echo 'No game Makefile containing a pkg target was found.' >&2
+            echo 'The Tiny3D Makefile is a library Makefile and cannot create a game package.' >&2
+            exit 1
+          }
+
+          game_dir="$(dirname "$game_makefile")"
+          [ "$game_dir" = '.' ] || game_dir="./$game_dir"
+          echo "Using game Makefile: $game_makefile"
+          echo "GAME_DIR=$game_dir" >> "$GITHUB_ENV"
+
+          make -C "$game_dir" clean || true
+          make -C "$game_dir" -j"$(nproc)"
+          make -C "$game_dir" pkg
+
+          mkdir -p package-output
+          mapfile -d '' packages < <(find "$game_dir" -type f -name '*.pkg' -print0)
+          test "${#packages[@]}" -gt 0 || {
+            echo "make pkg completed but produced no .pkg file" >&2
+            exit 1
+          }
+          for package in "${packages[@]}"; do
+            cp -v "$package" package-output/
+          done
 
       - name: Verify game package
         run: |
           set -euo pipefail
-          test -s deadblock.pkg
-          file deadblock.pkg
+          test -n "$(find package-output -maxdepth 1 -type f -name '*.pkg' -print -quit)"
+          file package-output/*.pkg
 
       - name: Upload game PKG
         uses: actions/upload-artifact@v4
         with:
           name: deadblock-coop-ps3
-          path: deadblock.pkg
+          path: package-output/*.pkg
           if-no-files-found: error
 
       - name: Upload PSL1GHT SDK files

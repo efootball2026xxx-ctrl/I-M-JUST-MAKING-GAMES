@@ -7,7 +7,7 @@ A lightweight single-player Pong game for PlayStation 3, using Tiny3D/RSX for it
 - `data/ICON0.PNG` — game icon (320 × 176)
 - `data/PIC1.PNG` — XMB background image (1920 × 1080)
 
-Both files are bundled into the PKG. An animated XMB icon (`ICON1.PAM`) is not included yet; it needs a correctly encoded PS3 animation file.
+Both files are bundled into the PKG. An animated XMB icon (`ICON1.PAM`) is not included. Background music is converted from `assets/background-source.mp4` to 48 kHz stereo PCM during the GitHub Actions build, then streamed through PSL1GHT's audio port while the game runs.
 
 ## Controls
 
@@ -20,12 +20,14 @@ First player to score 7 wins. The orange paddle is CPU-controlled.
 
 ## Build a PS3 package
 
-A PS3 development environment with PSL1GHT and the PPU cross-compiler is required:
+A PS3 development environment with PSL1GHT, the PPU cross-compiler, and FFmpeg is required:
 
 ```sh
 export PS3DEV=/path/to/ps3dev
 export PSL1GHT=$PS3DEV
 export PATH="$PS3DEV/bin:$PS3DEV/ppu/bin:$PS3DEV/spu/bin:$PATH"
+mkdir -p data/USRDIR
+ffmpeg -i assets/background-source.mp4 -map 0:a:0 -vn -ac 2 -ar 48000 -c:a pcm_s16le -f s16le data/USRDIR/BACKGROUND.PCM
 make
 make pkg
 ```

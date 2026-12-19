@@ -34,7 +34,7 @@ jobs:
             autoconf automake bison ca-certificates clang curl flex g++ gcc git \
             libelf-dev libgmp-dev libncurses5-dev libssl-dev libtool libtool-bin \
             make patch pkg-config python-is-python3 python3 python3-dev \
-            subversion tar texinfo wget xz-utils zlib1g-dev bzip2 gh
+            subversion tar texinfo wget xz-utils zlib1g-dev bzip2 gh ffmpeg
 
       - name: Download official PS3DEV SDK
         env:
@@ -113,12 +113,21 @@ jobs:
           make -C vendor/tiny3D/lib -j"$(nproc)"
           make -C vendor/tiny3D/lib install
 
+      - name: Convert background audio to PS3 PCM stream
+        run: |
+          set -euo pipefail
+          test -s assets/background-source.mp4
+          mkdir -p data/USRDIR
+          ffmpeg -hide_banner -loglevel error -y -i assets/background-source.mp4 -map 0:a:0 -vn -ac 2 -ar 48000 -c:a pcm_s16le -f s16le data/USRDIR/BACKGROUND.PCM
+          test -s data/USRDIR/BACKGROUND.PCM
+
       - name: Build game SELF and PKG
         run: |
           set -euo pipefail
           test -f Makefile
           test -s data/ICON0.PNG
           test -s data/PIC1.PNG
+          test -s data/USRDIR/BACKGROUND.PCM
           make clean || true
           make -j"$(nproc)"
           make pkg
